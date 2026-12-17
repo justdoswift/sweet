@@ -198,3 +198,26 @@ func TestClientEndsWaitingCallWhenPiExits(t *testing.T) {
 		t.Fatal("Done never closed")
 	}
 }
+func TestClientPromptIncludesImages(t *testing.T) {
+	got := make(chan map[string]any, 1)
+	p := newFakePi(t, func(p *fakePi, cmd map[string]any) {
+		got <- cmd
+		id, _ := cmd["id"].(string)
+		p.write(map[string]any{"id": id, "type": "response", "command": "prompt", "success": true})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	img := Image{Type: "image", Data: "aGVsbG8=", MimeType: "image/png"}
+	if _, err := p.c.Prompt(ctx, "look", img); err != nil {
+		t.Fatal(err)
+	}
+	cmd := <-got
+	images, ok := cmd["images"].([]any)
+	if !ok || len(images) != 1 {
+		t.Fatalf("images payload = %#v", cmd["images"])
+	}
+	first, _ := images[0].(map[string]any)
+	if first["type"] != "image" || first["data"] != "aGVsbG8=" || first["mimeType"] != "image/png" {
+		t.Errorf("image = %#v", first)
+	}
+}

@@ -259,15 +259,30 @@ func (c *Client) send(payload map[string]any) error {
 	return err
 }
 
-// Prompt starts a run on a new user message.
-func (c *Client) Prompt(ctx context.Context, text string) (Record, error) {
-	return c.Call(ctx, map[string]any{"type": "prompt", "message": text})
+// Image is one image attached to a prompt, in Pi's ImageContent shape.
+type Image struct {
+	Type     string `json:"type"`
+	Data     string `json:"data"`
+	MimeType string `json:"mimeType"`
+}
+
+// Prompt starts a run on a new user message, with optional image attachments.
+func (c *Client) Prompt(ctx context.Context, text string, images ...Image) (Record, error) {
+	cmd := map[string]any{"type": "prompt", "message": text}
+	if len(images) > 0 {
+		cmd["images"] = images
+	}
+	return c.Call(ctx, cmd)
 }
 
 // Steer queues a message for the running agent, delivered after the current
 // assistant turn and its tool calls.
-func (c *Client) Steer(ctx context.Context, text string) (Record, error) {
-	return c.Call(ctx, map[string]any{"type": "steer", "message": text})
+func (c *Client) Steer(ctx context.Context, text string, images ...Image) (Record, error) {
+	cmd := map[string]any{"type": "steer", "message": text}
+	if len(images) > 0 {
+		cmd["images"] = images
+	}
+	return c.Call(ctx, cmd)
 }
 
 // Abort stops the current run and waits for Pi to become idle.

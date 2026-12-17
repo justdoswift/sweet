@@ -24,6 +24,8 @@ sweet upgrade         # sweet update 的别名
 
 更新只替换版本目录并原子切换 `current` 符号链接；正在运行的会话继续用旧版本，重新打开后生效。
 
+会话中按 `Ctrl+T` 查看用时统计（轮数、步数、LLM 和工具用时、首字延迟、输出速度）。复制图片后在输入框按 `Cmd+V`（或 `Ctrl+V`）即可把图片附到当前提示一起发送。
+
 ## 开发
 
 需要 Go、Bun，以及本机已安装的 Pi（默认 `~/.pi/agent/install`，可用 `PI_MANAGED_INSTALL_ROOT` 覆盖）。

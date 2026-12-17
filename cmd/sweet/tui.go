@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -79,6 +80,9 @@ const (
 	keyCtrlL
 	keyCtrlO
 	keyCtrlP
+	keyCtrlT
+	keyCtrlV
+	keyPaste
 	keyEsc
 	keyTab
 	keyMouse
@@ -87,6 +91,7 @@ const (
 type keyEvent struct {
 	kind keyKind
 	r    rune
+	text string // bracketed paste payload
 
 	// mouse events: 1-based cell and SGR button number
 	x, y    int
@@ -130,6 +135,19 @@ type modelPicker struct {
 	hitEffortAt []effortHit
 }
 
+// sessionStats is the running time and speed accounting for the TUI session,
+// modelled on dsh's session statistics dialog.
+type sessionStats struct {
+	turns        int
+	steps        int
+	llmTime      time.Duration
+	toolTime     time.Duration
+	ttftTime     time.Duration
+	ttftSteps    int
+	decodeTime   time.Duration
+	decodeTokens int
+}
+
 type tui struct {
 	client *sweet.Client
 
@@ -142,11 +160,19 @@ type tui struct {
 	cursor  int
 	history []string
 	histIdx int
+	images  []sweet.Image // images copied into the input box
 
 	busy           bool
 	statusOverride string
 	thinkStarted   time.Time // when the current Thinking status began; zero during tools
 	now            func() time.Time
+
+	statsOpen      bool
+	stats          sessionStats
+	turnBase       sessionStats
+	requestStarted time.Time // when the current LLM request began
+	firstTokenAt   time.Time // when its first delta arrived
+	toolStarts     map[string]time.Time
 
 	model         string
 	modelID       string
@@ -180,7 +206,7 @@ func runTUI(client *sweet.Client) int {
 	}
 	defer term.Restore(fd, oldState)
 
-	t := &tui{client: client, model: "pi", streamIdx: -1, thinkIdx: -1, responses: make(chan cmdResult, 8)}
+	t := &tui{client: client, model: "pi", streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
 	t.cwd, t.branch = cwdAndBranch()
 	t.loadState()
 
@@ -195,8 +221,8 @@ func runTUI(client *sweet.Client) int {
 
 	// SGR mouse reporting: clicks toggle the pinned tool group and the wheel
 	// scrolls the transcript.
-	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1000h\x1b[?1006h")
-	defer fmt.Print("\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1000h\x1b[?1006h\x1b[?2004h")
+	defer fmt.Print("\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
 	t.size()
 	t.draw()
 	ticker := time.NewTicker(time.Second)
@@ -358,6 +384,29 @@ func readKeys(f *os.File, out chan<- keyEvent) {
 		for len(buf) > 0 {
 			b := buf[0]
 			if b == 0x1b {
+				// Bracketed paste: text arrives as one key so newlines stay in
+				// the input box. An empty paste is how terminals signal an image
+				// on the clipboard; Sweet then reads the clipboard itself.
+				const pasteStart, pasteEnd = "\x1b[200~", "\x1b[201~"
+				if len(buf) >= 2 && buf[1] == '[' && strings.HasPrefix(pasteStart, string(buf)) {
+					if waitShort(60 * time.Millisecond) {
+						continue
+					}
+				}
+				if strings.HasPrefix(string(buf), pasteStart) {
+					rest := buf[len(pasteStart):]
+					i := strings.Index(string(rest), pasteEnd)
+					if i < 0 {
+						if wait() {
+							continue
+						}
+						buf = nil
+						break
+					}
+					out <- keyEvent{kind: keyPaste, text: string(rest[:i])}
+					buf = rest[i+len(pasteEnd):]
+					continue
+				}
 				if len(buf) == 1 {
 					if waitShort(40 * time.Millisecond) {
 						continue
@@ -425,6 +474,10 @@ func readKeys(f *os.File, out chan<- keyEvent) {
 					out <- keyEvent{kind: keyCtrlO}
 				case 0x10:
 					out <- keyEvent{kind: keyCtrlP}
+				case 0x14:
+					out <- keyEvent{kind: keyCtrlT}
+				case 0x16:
+					out <- keyEvent{kind: keyCtrlV}
 				}
 				continue
 			}
@@ -509,6 +562,12 @@ func (t *tui) onKey(k keyEvent) {
 		t.onPickerKey(k)
 		return
 	}
+	if t.statsOpen && k.kind != keyMouse {
+		if k.kind == keyCtrlT || k.kind == keyEsc {
+			t.statsOpen = false
+		}
+		return
+	}
 	switch k.kind {
 	case keyRune:
 		t.input = append(t.input, 0)
@@ -521,6 +580,8 @@ func (t *tui) onKey(k keyEvent) {
 		if t.cursor > 0 {
 			t.input = append(t.input[:t.cursor-1], t.input[t.cursor:]...)
 			t.cursor--
+		} else if len(t.images) > 0 {
+			t.images = t.images[:len(t.images)-1]
 		}
 	case keyDelete:
 		if t.cursor < len(t.input) {
@@ -576,15 +637,99 @@ func (t *tui) onKey(k keyEvent) {
 	case keyCtrlU:
 		t.input = append([]rune(nil), t.input[t.cursor:]...)
 		t.cursor = 0
+		t.images = nil
 	case keyCtrlL:
 		// The next draw repaints everything anyway.
 	case keyCtrlO:
 		t.expandTools = !t.expandTools
 	case keyCtrlP:
 		t.openPicker()
+	case keyCtrlT:
+		t.statsOpen = !t.statsOpen
+	case keyCtrlV:
+		t.pasteClipboard()
+	case keyPaste:
+		if k.text != "" {
+			t.insertText(k.text)
+		} else {
+			t.attachClipboardImage()
+		}
 	case keyMouse:
 		t.onMouse(k)
 	}
+}
+
+// insertText inserts pasted text at the cursor. Newlines stay in the input
+// rather than submitting the prompt.
+func (t *tui) insertText(s string) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	rs := []rune(s)
+	if len(rs) == 0 {
+		return
+	}
+	t.input = append(t.input, make([]rune, len(rs))...)
+	copy(t.input[t.cursor+len(rs):], t.input[t.cursor:])
+	copy(t.input[t.cursor:], rs)
+	t.cursor += len(rs)
+}
+
+// attachImage stores one pasted image as base64 for Pi's prompt command.
+func (t *tui) attachImage(data []byte) {
+	t.images = append(t.images, sweet.Image{
+		Type:     "image",
+		Data:     base64.StdEncoding.EncodeToString(data),
+		MimeType: "image/png",
+	})
+}
+
+// attachClipboardImage handles an empty bracketed paste, which is how the
+// terminal signals that the clipboard holds an image rather than text.
+func (t *tui) attachClipboardImage() {
+	data, err := clipboardImagePNG()
+	if err != nil {
+		t.items = append(t.items, item{kind: itemNote, text: "no image on the clipboard"})
+		return
+	}
+	t.attachImage(data)
+}
+
+// pasteClipboard is the Ctrl+V fallback for terminals that do not turn an
+// image paste into an empty bracketed paste.
+func (t *tui) pasteClipboard() {
+	if data, err := clipboardImagePNG(); err == nil {
+		t.attachImage(data)
+		return
+	}
+	if text := clipboardText(); text != "" {
+		t.insertText(text)
+		return
+	}
+	t.items = append(t.items, item{kind: itemNote, text: "clipboard is empty"})
+}
+
+// attachmentLabels lays the attached-image chips out in rows of width cells.
+func (t *tui) attachmentLabels(width int) []string {
+	if len(t.images) == 0 || width < 1 {
+		return nil
+	}
+	var lines []string
+	cur := ""
+	for i := range t.images {
+		label := fmt.Sprintf("[image %d]", i+1)
+		if cur == "" {
+			cur = label
+		} else if sweet.DisplayWidth(cur+" "+label) <= width {
+			cur += " " + label
+		} else {
+			lines = append(lines, cur)
+			cur = label
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
 }
 
 // onPickerKey drives the model chooser: arrows move and change effort, typing
@@ -847,24 +992,39 @@ func (t *tui) page() int {
 
 func (t *tui) submit() {
 	text := strings.TrimSpace(string(t.input))
-	if text == "" {
+	if text == "" && len(t.images) == 0 {
 		return
+	}
+	if text == "" {
+		text = "What's in this image?"
 	}
 	t.history = append(t.history, text)
 	t.histIdx = len(t.history)
-	t.items = append(t.items, item{kind: itemUser, text: text})
+	shown := text
+	if len(t.images) > 0 {
+		labels := t.attachmentLabels(1000)
+		shown = strings.Join(labels, " ") + " " + text
+	}
+	t.items = append(t.items, item{kind: itemUser, text: shown})
+	images := append([]sweet.Image(nil), t.images...)
+	t.images = nil
 	t.input, t.cursor, t.scroll = nil, 0, 0
 	t.streamIdx, t.thinkIdx = -1, -1
-	t.send(text)
+	t.send(text, images)
 }
 
-func (t *tui) send(text string) {
+func (t *tui) send(text string, images []sweet.Image) {
 	kind := "prompt"
 	if t.busy {
 		kind = "steer"
 	} else {
+		now := t.clockNow()
 		t.busy = true
-		t.thinkStarted = t.clockNow()
+		t.thinkStarted = now
+		t.turnBase = t.stats
+		t.stats.turns++
+		t.requestStarted = now
+		t.firstTokenAt = time.Time{}
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -872,9 +1032,9 @@ func (t *tui) send(text string) {
 		var resp sweet.Record
 		var err error
 		if kind == "steer" {
-			resp, err = t.client.Steer(ctx, text)
+			resp, err = t.client.Steer(ctx, text, images...)
 		} else {
-			resp, err = t.client.Prompt(ctx, text)
+			resp, err = t.client.Prompt(ctx, text, images...)
 		}
 		t.responses <- cmdResult{kind: kind, resp: resp, err: err}
 	}()
@@ -885,6 +1045,8 @@ func (t *tui) onResponse(r cmdResult) {
 		if r.kind != "steer" {
 			t.busy = false
 			t.thinkStarted = time.Time{}
+			t.requestStarted = time.Time{}
+			t.firstTokenAt = time.Time{}
 		}
 		t.items = append(t.items, item{kind: itemNote, text: "error: " + r.err.Error()})
 		return
@@ -893,6 +1055,8 @@ func (t *tui) onResponse(r cmdResult) {
 		if r.kind != "steer" {
 			t.busy = false
 			t.thinkStarted = time.Time{}
+			t.requestStarted = time.Time{}
+			t.firstTokenAt = time.Time{}
 		}
 		msg := r.resp.Error
 		if msg == "" {
@@ -919,12 +1083,20 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 		if json.Unmarshal(ev.Message, &msg) == nil && msg.Role == "assistant" {
 			t.streamIdx, t.thinkIdx = -1, -1
+			if t.busy && t.requestStarted.IsZero() {
+				t.requestStarted = t.clockNow()
+				t.firstTokenAt = time.Time{}
+			}
 		}
 	case "message_update":
 		if ev.Usage != nil && ev.Usage.TotalTokens > 0 {
 			t.tokens = ev.Usage.TotalTokens
 		}
 		if a := ev.AssistantMessageEvent; a != nil {
+			if !t.requestStarted.IsZero() && t.firstTokenAt.IsZero() &&
+				(a.Type == "thinking_start" || a.Type == "thinking_delta" || a.Type == "text_delta" || a.Type == "toolcall_start" || a.Type == "toolcall_delta") {
+				t.firstTokenAt = t.clockNow()
+			}
 			switch a.Type {
 			case "thinking_start":
 				t.thinkIdx = -1
@@ -962,6 +1134,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
 			t.tokens = msg.Usage.TotalTokens
 		}
+		t.finishLLMStep(msg.Usage)
 		var textB, thinkB strings.Builder
 		for _, c := range msg.Content {
 			switch c.Type {
@@ -1014,6 +1187,12 @@ func (t *tui) onEvent(ev sweet.Record) {
 	case "tool_execution_start":
 		t.streamIdx, t.thinkIdx = -1, -1
 		t.thinkStarted = time.Time{}
+		if t.toolStarts == nil {
+			t.toolStarts = map[string]time.Time{}
+		}
+		if ev.ToolCallID != "" {
+			t.toolStarts[ev.ToolCallID] = t.clockNow()
+		}
 		call := toolCall{name: ev.ToolName, args: briefArgs(ev.Args), toolID: ev.ToolCallID, running: true}
 		if n := len(t.items); n > 0 && t.items[n-1].kind == itemToolGroup {
 			t.items[n-1].tools = append(t.items[n-1].tools, call)
@@ -1021,6 +1200,13 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.items = append(t.items, item{kind: itemToolGroup, tools: []toolCall{call}})
 		}
 	case "tool_execution_end":
+		now := t.clockNow()
+		if start, ok := t.toolStarts[ev.ToolCallID]; ok {
+			if d := now.Sub(start); d > 0 {
+				t.stats.toolTime += d
+			}
+			delete(t.toolStarts, ev.ToolCallID)
+		}
 		for i := len(t.items) - 1; i >= 0; i-- {
 			if t.items[i].kind != itemToolGroup {
 				continue
@@ -1033,7 +1219,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 			}
 		}
 		if t.busy && t.thinkStarted.IsZero() && !t.toolRunning() {
-			t.thinkStarted = t.clockNow()
+			t.thinkStarted = now
+		}
+		if t.busy && !t.toolRunning() && t.requestStarted.IsZero() {
+			t.requestStarted = now
+			t.firstTokenAt = time.Time{}
 		}
 	case "extension_ui_request":
 		switch ev.Method {
@@ -1053,11 +1243,99 @@ func (t *tui) onEvent(ev sweet.Record) {
 			_ = t.client.AnswerExtension(ev.ID, map[string]any{"cancelled": true})
 		}
 	case "agent_settled":
+		if d := diffStats(t.stats, t.turnBase); d.steps > 0 || d.llmTime > 0 || d.toolTime > 0 {
+			t.items = append(t.items, item{kind: itemNote, text: turnSummary(d)})
+		}
 		t.busy = false
 		t.statusOverride = ""
 		t.thinkStarted = time.Time{}
+		t.requestStarted = time.Time{}
+		t.firstTokenAt = time.Time{}
+		t.toolStarts = map[string]time.Time{}
 		t.streamIdx, t.thinkIdx = -1, -1
 	}
+}
+
+// finishLLMStep records one completed model call in the session statistics.
+func (t *tui) finishLLMStep(usage *sweet.Usage) {
+	now := t.clockNow()
+	if !t.requestStarted.IsZero() {
+		d := now.Sub(t.requestStarted)
+		if d < 0 {
+			d = 0
+		}
+		t.stats.llmTime += d
+		if !t.firstTokenAt.IsZero() {
+			ttft := t.firstTokenAt.Sub(t.requestStarted)
+			if ttft < 0 {
+				ttft = 0
+			}
+			t.stats.ttftTime += ttft
+			t.stats.ttftSteps++
+			if usage != nil && usage.Output > 0 {
+				if dec := now.Sub(t.firstTokenAt); dec > 0 {
+					t.stats.decodeTime += dec
+					t.stats.decodeTokens += usage.Output
+				}
+			}
+		}
+	}
+	t.stats.steps++
+	t.requestStarted = time.Time{}
+	t.firstTokenAt = time.Time{}
+}
+
+func diffStats(a, b sessionStats) sessionStats {
+	return sessionStats{
+		turns:        a.turns - b.turns,
+		steps:        a.steps - b.steps,
+		llmTime:      a.llmTime - b.llmTime,
+		toolTime:     a.toolTime - b.toolTime,
+		ttftTime:     a.ttftTime - b.ttftTime,
+		ttftSteps:    a.ttftSteps - b.ttftSteps,
+		decodeTime:   a.decodeTime - b.decodeTime,
+		decodeTokens: a.decodeTokens - b.decodeTokens,
+	}
+}
+
+func formatStatDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	total := int((d + 500*time.Millisecond) / time.Second)
+	return fmt.Sprintf("%dm%02ds", total/60, total%60)
+}
+
+func decodeSpeed(s sessionStats) string {
+	if s.decodeTime <= 0 || s.decodeTokens <= 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.1f tok/s", float64(s.decodeTokens)/s.decodeTime.Seconds())
+}
+
+func firstTokenAvg(s sessionStats) string {
+	if s.ttftSteps <= 0 {
+		return "—"
+	}
+	return formatStatDuration(s.ttftTime / time.Duration(s.ttftSteps))
+}
+
+// turnSummary is the compact one-line timing note added after a turn settles.
+func turnSummary(s sessionStats) string {
+	parts := []string{"LLM " + formatStatDuration(s.llmTime)}
+	if s.toolTime > 0 {
+		parts = append(parts, "tools "+formatStatDuration(s.toolTime))
+	}
+	if s.ttftSteps > 0 {
+		parts = append(parts, "first token "+firstTokenAvg(s))
+	}
+	if sp := decodeSpeed(s); sp != "—" {
+		parts = append(parts, sp)
+	}
+	return "用时 " + strings.Join(parts, " · ")
 }
 
 func (t *tui) appendDelta(delta string) {
@@ -1241,9 +1519,13 @@ func (t *tui) draw() {
 	if len(inputLines) > 6 {
 		inputLines = inputLines[len(inputLines)-6:]
 	}
-	boxH := len(inputLines) + 2
+	attachments := t.attachmentLabels(innerW)
+	boxH := len(inputLines) + len(attachments) + 2
 	boxTop := h - boxH + 1
 	panel := t.pickerLines(w)
+	if t.statsOpen {
+		panel = t.statsLines(w)
+	}
 	panelH := len(panel)
 	transH := boxTop - 1
 	if panelH > 0 {
@@ -1320,7 +1602,7 @@ func (t *tui) draw() {
 	}
 	t.drawBox(&buf, boxTop, w, inputLines)
 	curRow, curCol := inputCursor(inputLines, t.cursor)
-	buf.WriteString("\x1b[" + strconv.Itoa(boxTop+1+curRow) + ";" + strconv.Itoa(3+curCol) + "H\x1b[?25h")
+	buf.WriteString("\x1b[" + strconv.Itoa(boxTop+1+len(attachments)+curRow) + ";" + strconv.Itoa(3+curCol) + "H\x1b[?25h")
 	fmt.Print(buf.String())
 }
 
@@ -1366,9 +1648,19 @@ func (t *tui) drawBox(buf *strings.Builder, top, w int, inputLines [][]rune) {
 		buf.WriteString("╮\x1b[0m")
 	}
 
+	// Attached-image chips sit above the input text, inside the box.
+	attachments := t.attachmentLabels(inner - 2)
+	for i, label := range attachments {
+		buf.WriteString("\x1b[" + strconv.Itoa(top+1+i) + ";1H\x1b[0m\x1b[K\x1b[2m│\x1b[0m ")
+		buf.WriteString("\x1b[36m" + label + "\x1b[0m")
+		if pad := inner - 2 - sweet.DisplayWidth(label); pad > 0 {
+			buf.WriteString(strings.Repeat(" ", pad))
+		}
+		buf.WriteString(" \x1b[2m│\x1b[0m")
+	}
 	// Input lines between the borders.
 	for i, line := range inputLines {
-		buf.WriteString("\x1b[" + strconv.Itoa(top+1+i) + ";1H\x1b[0m\x1b[K\x1b[2m│\x1b[0m ")
+		buf.WriteString("\x1b[" + strconv.Itoa(top+1+len(attachments)+i) + ";1H\x1b[0m\x1b[K\x1b[2m│\x1b[0m ")
 		col := 0
 		for _, r := range line {
 			buf.WriteRune(r)
@@ -1413,7 +1705,7 @@ func (t *tui) drawBox(buf *strings.Builder, top, w int, inputLines [][]rune) {
 	if dashes < 0 {
 		dashes = 0
 	}
-	row := top + 1 + len(inputLines)
+	row := top + 1 + len(attachments) + len(inputLines)
 	buf.WriteString("\x1b[" + strconv.Itoa(row) + ";1H\x1b[0m\x1b[K\x1b[2m╰─")
 	if statusW > 0 {
 		buf.WriteString("\x1b[0m \x1b[36m~ " + status + "\x1b[0m\x1b[2m ─")
@@ -1522,6 +1814,68 @@ func inputCursor(lines [][]rune, cursor int) (row, col int) {
 		left -= len(line)
 	}
 	return len(lines) - 1, 0
+}
+
+// statsLines draws the Ctrl+T session statistics panel above the input
+// box: turns and steps, LLM and tool time, average first-token latency and
+// output speed, matching dsh's session stats.
+func (t *tui) statsLines(w int) []sweet.Line {
+	if !t.statsOpen {
+		return nil
+	}
+	inner := w - 2
+	if inner < 24 {
+		return nil
+	}
+	usable := inner - 4
+	border := func(left, right string) sweet.Line {
+		return sweet.Line{{Text: left + strings.Repeat("─", inner) + right, Style: "2"}}
+	}
+	rowLine := func(spans []sweet.Span) sweet.Line {
+		line := sweet.Line{{Text: "│", Style: "2"}, {Text: " "}}
+		line = append(line, spans...)
+		if pad := usable - spansWidth(spans); pad > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat(" ", pad)})
+		}
+		line = append(line, sweet.Span{Text: " "}, sweet.Span{Text: "│", Style: "2"})
+		return line
+	}
+	var out []sweet.Line
+	out = append(out, border("╭", "╮"))
+	title, hint := "Session stats", "Ctrl+T close"
+	titleSpans := []sweet.Span{{Text: title, Style: "1"}}
+	if gap := usable - sweet.DisplayWidth(title) - sweet.DisplayWidth(hint); gap > 1 {
+		titleSpans = append(titleSpans, sweet.Span{Text: strings.Repeat(" ", gap)}, sweet.Span{Text: hint, Style: "2"})
+	}
+	out = append(out, rowLine(titleSpans))
+	out = append(out, border("├", "┤"))
+	s := t.stats
+	rows := [][2]string{
+		{"Turns", fmt.Sprintf("%d turns · %d steps", s.turns, s.steps)},
+		{"LLM time", formatStatDuration(s.llmTime)},
+		{"Tool time", formatStatDuration(s.toolTime)},
+		{"First token", firstTokenAvg(s)},
+		{"Speed", decodeSpeed(s)},
+	}
+	for _, row := range rows {
+		label, value := row[0], row[1]
+		valW := usable - sweet.DisplayWidth(label) - 2
+		if valW < 1 {
+			valW = 1
+		}
+		value = fitText(value, valW)
+		pad := usable - sweet.DisplayWidth(label) - sweet.DisplayWidth(value)
+		if pad < 1 {
+			pad = 1
+		}
+		out = append(out, rowLine([]sweet.Span{
+			{Text: label, Style: "2"},
+			{Text: strings.Repeat(" ", pad)},
+			{Text: value, Style: "1"},
+		}))
+	}
+	out = append(out, border("╰", "╯"))
+	return out
 }
 
 // pickerLines draws the model chooser panel: the model list, the effort

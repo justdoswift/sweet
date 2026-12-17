@@ -447,6 +447,105 @@ func TestFormatCount(t *testing.T) {
 	}
 }
 
+func TestPasteTextStaysInTheInput(t *testing.T) {
+	tui := &tui{width: 80}
+	tui.onKey(keyEvent{kind: keyPaste, text: "first line\nsecond"})
+	if got := string(tui.input); got != "first line\nsecond" {
+		t.Fatalf("input = %q", got)
+	}
+	if tui.cursor != len([]rune("first line\nsecond")) {
+		t.Fatalf("cursor = %d", tui.cursor)
+	}
+	if len(tui.items) != 0 {
+		t.Fatalf("paste submitted or added items: %+v", tui.items)
+	}
+}
+
+func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
+	tui := &tui{width: 80}
+	tui.attachImage([]byte{0x89, 'P', 'N', 'G'})
+	if len(tui.images) != 1 || tui.images[0].Type != "image" || tui.images[0].MimeType != "image/png" {
+		t.Fatalf("images = %+v", tui.images)
+	}
+	if labels := tui.attachmentLabels(80); len(labels) != 1 || labels[0] != "[image 1]" {
+		t.Fatalf("labels = %+v", labels)
+	}
+	var buf strings.Builder
+	tui.drawBox(&buf, 1, 80, [][]rune{[]rune("describe this")})
+	rows := boxRows(buf.String())
+	if !strings.Contains(rows[2], "[image 1]") {
+		t.Errorf("attachment row = %q", rows[2])
+	}
+	if rows[4] == "" || !strings.HasPrefix(rows[4], "╰") || !strings.HasSuffix(rows[4], "╯") {
+		t.Errorf("bottom border with attachment = %q", rows[4])
+	}
+	// Backspace at the start removes the attachment.
+	tui.onKey(keyEvent{kind: keyBackspace})
+	if len(tui.images) != 0 {
+		t.Fatalf("backspace did not remove image: %+v", tui.images)
+	}
+}
+
+func TestSessionStatsMatchDshAccounting(t *testing.T) {
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	now := base
+	tui := &tui{width: 100, streamIdx: -1, thinkIdx: -1, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
+	tui.busy = true
+	tui.thinkStarted = base
+	tui.stats.turns = 1
+	tui.requestStarted = base
+	now = base.Add(time.Second)
+	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "Hi"}})
+	now = base.Add(5 * time.Second)
+	tui.onEvent(sweet.Record{Type: "message_end", Message: []byte(`{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"Hi"}],"usage":{"output":40,"totalTokens":50}}`)})
+	if tui.stats.steps != 1 || tui.stats.llmTime != 5*time.Second || tui.stats.ttftTime != time.Second {
+		t.Fatalf("after first step = %+v", tui.stats)
+	}
+	if got := decodeSpeed(tui.stats); got != "10.0 tok/s" {
+		t.Errorf("speed after first step = %q", got)
+	}
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{}`)})
+	now = base.Add(8 * time.Second)
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
+	if tui.stats.toolTime != 3*time.Second {
+		t.Fatalf("tool time = %v, want 3s", tui.stats.toolTime)
+	}
+	now = base.Add(10 * time.Second)
+	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "Done"}})
+	now = base.Add(14 * time.Second)
+	tui.onEvent(sweet.Record{Type: "message_end", Message: []byte(`{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Done"}],"usage":{"output":60,"totalTokens":70}}`)})
+	if tui.stats.steps != 2 || tui.stats.llmTime != 11*time.Second || tui.stats.toolTime != 3*time.Second || tui.stats.ttftSteps != 2 || tui.stats.ttftTime != 3*time.Second {
+		t.Fatalf("after second step = %+v", tui.stats)
+	}
+	if got := decodeSpeed(tui.stats); got != "12.5 tok/s" {
+		t.Errorf("speed after second step = %q", got)
+	}
+	tui.onEvent(sweet.Record{Type: "agent_settled"})
+	var summary string
+	for _, it := range tui.items {
+		if it.kind == itemNote {
+			summary = it.text
+		}
+	}
+	if want := "用时 LLM 11.0s · tools 3.0s · first token 1.5s · 12.5 tok/s"; summary != want {
+		t.Errorf("turn summary = %q, want %q", summary, want)
+	}
+	tui.statsOpen = true
+	panel := tui.statsLines(80)
+	if len(panel) == 0 {
+		t.Fatal("no stats panel")
+	}
+	all := ""
+	for _, l := range panel {
+		all += lineText(l) + "\n"
+	}
+	for _, want := range []string{"Session stats", "1 turns · 2 steps", "LLM time", "11.0s", "Tool time", "3.0s", "First token", "1.5s", "Speed", "12.5 tok/s"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("stats panel missing %q in:\n%s", want, all)
+		}
+	}
+}
+
 func TestPiBesideFindsOnlyExecutables(t *testing.T) {
 	dir := t.TempDir()
 	if got := piBeside(dir); got != "" {
