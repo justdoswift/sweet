@@ -1,0 +1,44 @@
+# Sweet
+
+Sweet 是一个独立的终端 coding agent：Go 写的 TUI 通过 JSONL RPC 驱动 Pi，内置自己的 Pi harness 扩展。它从 Gexi 里单独拆出来，有独立的仓库、版本、发布和更新通道；Gexi 只是启动已安装的 `sweet`。
+
+## 安装
+
+```sh
+curl -fsSL https://github.com/justdoswift/sweet/releases/latest/download/install.sh | sh
+```
+
+安装位置是 `~/.local/share/sweet/versions/<version>/`，`~/.local/share/sweet/current` 指向当前版本，`~/.local/bin/sweet` 是指向它的快捷方式。请确保 `~/.local/bin` 在 PATH 里。
+
+## 使用
+
+```sh
+sweet                 # 当前目录打开 TUI
+sweet -c              # 继续当前目录最近的会话
+sweet "解释这个仓库"    # 单次提问
+sweet --version       # 查看版本
+sweet update          # 检查并安装最新版本
+sweet update --check  # 只检查有没有新版本
+sweet upgrade         # sweet update 的别名
+```
+
+更新只替换版本目录并原子切换 `current` 符号链接；正在运行的会话继续用旧版本，重新打开后生效。
+
+## 开发
+
+需要 Go、Bun，以及本机已安装的 Pi（默认 `~/.pi/agent/install`，可用 `PI_MANAGED_INSTALL_ROOT` 覆盖）。
+
+```sh
+go test ./cmd/sweet ./sweet
+./scripts/build.sh                  # 编译 sweet 和同捆的单二进制 pi 到 build/darwin-arm64/bin
+./scripts/release.sh                # 在 build/dist 生成 tar.gz、SHA256SUMS、update manifest、install.sh
+./scripts/release.sh --upload       # 另外创建一个 draft GitHub release
+```
+
+版本号只有一个来源：`sweet/rpc.go` 里的 `Version`；`CHANGELOG.md` 顶部加同名 `## x.y.z` 小节。详见 `AGENTS.md`。
+
+## 目录
+
+- `cmd/sweet`：CLI 入口、TUI、`sweet update`。
+- `sweet`：Pi RPC 客户端、markdown 渲染、内嵌 harness、自更新。
+- `scripts`：构建和发布。
