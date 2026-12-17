@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/justdoswift/sweet/sweet"
 )
@@ -371,6 +372,51 @@ func TestThinkingShowsOnlyAStatusAndTokenCount(t *testing.T) {
 	}
 	if tui.streamIdx != -1 || tui.thinkIdx != -1 {
 		t.Errorf("stream indices not reset: %d %d", tui.streamIdx, tui.thinkIdx)
+	}
+}
+
+func TestThinkingStatusShowsElapsedTime(t *testing.T) {
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	now := base
+	tui := &tui{width: 80, busy: true, thinkStarted: base, now: func() time.Time { return now }}
+	if got := tui.status(); got != "Thinking 0s" {
+		t.Fatalf("status at start = %q", got)
+	}
+	var buf strings.Builder
+	tui.drawBox(&buf, 1, 80, [][]rune{[]rune("hello")})
+	if bottom := boxRows(buf.String())[3]; !strings.Contains(bottom, "~ Thinking 0s") {
+		t.Errorf("input box bottom = %q, want Thinking timer", bottom)
+	}
+	now = base.Add(3 * time.Second)
+	if got := tui.status(); got != "Thinking 3s" {
+		t.Errorf("status after 3s = %q", got)
+	}
+	now = base.Add(65 * time.Second)
+	if got := tui.status(); got != "Thinking 1m05s" {
+		t.Errorf("status after 65s = %q", got)
+	}
+}
+
+func TestThinkingTimerPausesForToolsAndResumes(t *testing.T) {
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	now := base
+	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{"command":"ls"}`)})
+	if got := tui.status(); got != "Running Tools" {
+		t.Fatalf("status during tool = %q", got)
+	}
+	now = base.Add(4 * time.Second)
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
+	if got := tui.status(); got != "Thinking 0s" {
+		t.Errorf("status after tool = %q, want Thinking timer restarted", got)
+	}
+	now = base.Add(6 * time.Second)
+	if got := tui.status(); got != "Thinking 2s" {
+		t.Errorf("status 2s after tool = %q", got)
+	}
+	tui.onEvent(sweet.Record{Type: "agent_settled"})
+	if got := tui.status(); got != "" {
+		t.Errorf("status after settle = %q, want empty", got)
 	}
 }
 

@@ -145,6 +145,8 @@ type tui struct {
 
 	busy           bool
 	statusOverride string
+	thinkStarted   time.Time // when the current Thinking status began; zero during tools
+	now            func() time.Time
 
 	model         string
 	modelID       string
@@ -197,6 +199,8 @@ func runTUI(client *sweet.Client) int {
 	defer fmt.Print("\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
 	t.size()
 	t.draw()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 
 	for !t.quit {
 		select {
@@ -217,6 +221,10 @@ func runTUI(client *sweet.Client) int {
 				t.abort()
 			} else {
 				t.quit = true
+			}
+		case <-ticker.C:
+			if !t.busy {
+				continue
 			}
 		case <-client.Done():
 			t.quit = true
@@ -856,6 +864,7 @@ func (t *tui) send(text string) {
 		kind = "steer"
 	} else {
 		t.busy = true
+		t.thinkStarted = t.clockNow()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -875,6 +884,7 @@ func (t *tui) onResponse(r cmdResult) {
 	if r.err != nil {
 		if r.kind != "steer" {
 			t.busy = false
+			t.thinkStarted = time.Time{}
 		}
 		t.items = append(t.items, item{kind: itemNote, text: "error: " + r.err.Error()})
 		return
@@ -882,6 +892,7 @@ func (t *tui) onResponse(r cmdResult) {
 	if !r.resp.Success {
 		if r.kind != "steer" {
 			t.busy = false
+			t.thinkStarted = time.Time{}
 		}
 		msg := r.resp.Error
 		if msg == "" {
@@ -1002,6 +1013,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 	case "tool_execution_start":
 		t.streamIdx, t.thinkIdx = -1, -1
+		t.thinkStarted = time.Time{}
 		call := toolCall{name: ev.ToolName, args: briefArgs(ev.Args), toolID: ev.ToolCallID, running: true}
 		if n := len(t.items); n > 0 && t.items[n-1].kind == itemToolGroup {
 			t.items[n-1].tools = append(t.items[n-1].tools, call)
@@ -1019,6 +1031,9 @@ func (t *tui) onEvent(ev sweet.Record) {
 					t.items[i].tools[j].err = ev.IsError
 				}
 			}
+		}
+		if t.busy && t.thinkStarted.IsZero() && !t.toolRunning() {
+			t.thinkStarted = t.clockNow()
 		}
 	case "extension_ui_request":
 		switch ev.Method {
@@ -1040,6 +1055,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 	case "agent_settled":
 		t.busy = false
 		t.statusOverride = ""
+		t.thinkStarted = time.Time{}
 		t.streamIdx, t.thinkIdx = -1, -1
 	}
 }
@@ -1096,6 +1112,27 @@ func (t *tui) removeItem(idx int) {
 	}
 }
 
+func (t *tui) clockNow() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+func (t *tui) toolRunning() bool {
+	for _, it := range t.items {
+		if it.kind != itemToolGroup {
+			continue
+		}
+		for _, tool := range it.tools {
+			if tool.running {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (t *tui) status() string {
 	if t.statusOverride != "" {
 		return t.statusOverride
@@ -1103,17 +1140,21 @@ func (t *tui) status() string {
 	if !t.busy {
 		return ""
 	}
-	for _, it := range t.items {
-		if it.kind != itemToolGroup {
-			continue
-		}
-		for _, tool := range it.tools {
-			if tool.running {
-				return "Running Tools"
-			}
-		}
+	if t.toolRunning() {
+		return "Running Tools"
 	}
-	return "Thinking"
+	if t.thinkStarted.IsZero() {
+		return "Thinking"
+	}
+	d := t.clockNow().Sub(t.thinkStarted)
+	if d < 0 {
+		d = 0
+	}
+	secs := int(d / time.Second)
+	if secs < 60 {
+		return fmt.Sprintf("Thinking %ds", secs)
+	}
+	return fmt.Sprintf("Thinking %dm%02ds", secs/60, secs%60)
 }
 
 func (it *item) render(width int, expandTools bool) []sweet.Line {
