@@ -33,8 +33,7 @@ tar -xzf "$work/sweet.tar.gz" -C "$stage"
 [ -x "$stage/bin/sweet" ] && [ -x "$stage/bin/pi" ] || { echo "sweet install: archive is missing bin/sweet or bin/pi" >&2; exit 1; }
 rm -rf "$root/versions/$version"
 mv "$stage" "$root/versions/$version"
-ln -sfn "versions/$version" "$root/current.new"
-mv -f "$root/current.new" "$root/current"
+ln -sfn "versions/$version" "$root/current"
 ln -sfn "$root/current/bin/sweet" "$bin_dir/sweet"
 
 echo "Installed Sweet $version at $root/versions/$version"
