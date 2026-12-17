@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -332,43 +333,41 @@ func TestModelPickerMouseHits(t *testing.T) {
 	}
 }
 
-func TestThinkingShowsOnlyAStatusAndTokenCount(t *testing.T) {
-	tui := &tui{width: 60, streamIdx: -1, thinkIdx: -1}
+func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	now := base
+	tui := &tui{width: 60, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
 	tui.onEvent(sweet.Record{Type: "message_start", Message: []byte(`{"role":"assistant"}`)})
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_start"}})
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "先看 "}})
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "目录结构"}})
-	if len(tui.items) != 1 || tui.items[0].kind != itemThinking {
-		t.Fatalf("items = %+v", tui.items)
+	if len(tui.items) != 0 {
+		t.Fatalf("thinking leaked into chat history: %+v", tui.items)
 	}
-	lines := tui.items[0].render(60, false)
-	if len(lines) != 1 || lineText(lines[0]) != "✻ thinking…" {
-		t.Fatalf("streaming thinking render = %+v", lines)
+	if tui.thinkingTokens <= 0 {
+		t.Fatalf("live thinking token estimate = %d", tui.thinkingTokens)
 	}
-	if strings.Contains(lineText(lines[0]), "先看") {
-		t.Errorf("thinking text leaked into the transcript: %q", lineText(lines[0]))
-	}
-	if lines[0][0].Style != "2" {
-		t.Errorf("thinking is not dim: %+v", lines[0])
+	if got := tui.status(); !strings.HasPrefix(got, "Thinking 0s · ") || !strings.HasSuffix(got, " tokens") {
+		t.Fatalf("input status while thinking = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "答案"}})
-	if len(tui.items) != 2 || tui.items[0].kind != itemThinking || tui.items[1].kind != itemAssistant {
-		t.Fatalf("items = %+v", tui.items)
+	if len(tui.items) != 1 || tui.items[0].kind != itemAssistant {
+		t.Fatalf("items after answer = %+v", tui.items)
 	}
-	// message_end closes the thinking block and supplies its reported
-	// reasoning tokens; its content must stay hidden.
+	// message_end supplies the reported reasoning tokens; thinking stays out
+	// of the transcript and the count moves to the input box status.
 	tui.onEvent(sweet.Record{Type: "message_end", Message: []byte(`{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"最终思考"},{"type":"text","text":"最终答案"}],"usage":{"input":10,"output":50,"cacheRead":0,"cacheWrite":0,"reasoning":1234,"totalTokens":60}}`)})
-	if got := tui.items[0].thinkingTokens; got != 1234 {
+	if got := tui.thinkingTokens; got != 1234 {
 		t.Errorf("thinking tokens = %d, want 1234", got)
 	}
-	if lines := tui.items[0].render(60, false); len(lines) != 1 || lineText(lines[0]) != "✻ thinking 1,234 tokens" {
-		t.Fatalf("finished thinking render = %+v", lines)
+	if len(tui.items) != 1 || tui.items[0].kind != itemAssistant {
+		t.Fatalf("thinking appeared in chat history: %+v", tui.items)
 	}
-	if got := tui.items[0].text; got != "" {
-		t.Errorf("thinking text was kept: %q", got)
-	}
-	if got := tui.items[1].text; got != "最终答案" {
+	if got := tui.items[0].text; got != "最终答案" {
 		t.Errorf("answer text = %q", got)
+	}
+	if got := tui.status(); got != "Thinking 0s · 1,234 tokens" {
+		t.Errorf("input status = %q, want Thinking 0s · 1,234 tokens", got)
 	}
 	if tui.streamIdx != -1 || tui.thinkIdx != -1 {
 		t.Errorf("stream indices not reset: %d %d", tui.streamIdx, tui.thinkIdx)
@@ -397,22 +396,22 @@ func TestThinkingStatusShowsElapsedTime(t *testing.T) {
 	}
 }
 
-func TestThinkingTimerPausesForToolsAndResumes(t *testing.T) {
+func TestResponseTimerRunsThroughTools(t *testing.T) {
 	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running Tools" {
+	if got := tui.status(); got != "Running Tools 0s" {
 		t.Fatalf("status during tool = %q", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); got != "Thinking 0s" {
-		t.Errorf("status after tool = %q, want Thinking timer restarted", got)
+	if got := tui.status(); got != "Thinking 4s" {
+		t.Errorf("status after tool = %q, want total response timer to continue", got)
 	}
 	now = base.Add(6 * time.Second)
-	if got := tui.status(); got != "Thinking 2s" {
-		t.Errorf("status 2s after tool = %q", got)
+	if got := tui.status(); got != "Thinking 6s" {
+		t.Errorf("status 6s after start = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
 	if got := tui.status(); got != "" {
@@ -421,20 +420,21 @@ func TestThinkingTimerPausesForToolsAndResumes(t *testing.T) {
 }
 
 func TestThinkingTokenCountFallsBackToEstimate(t *testing.T) {
-	tui := &tui{width: 60, streamIdx: -1, thinkIdx: -1}
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	tui := &tui{width: 60, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return base }}
 	tui.onEvent(sweet.Record{Type: "message_end", Message: []byte(`{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"Let me think about it."},{"type":"text","text":"ok"}]}`)})
-	if len(tui.items) != 2 || tui.items[0].kind != itemThinking {
+	if len(tui.items) != 1 || tui.items[0].kind != itemAssistant {
 		t.Fatalf("items = %+v", tui.items)
 	}
 	want := estimateTokens("Let me think about it.")
 	if want < 1 {
 		t.Fatalf("estimateTokens = %d", want)
 	}
-	if got := tui.items[0].thinkingTokens; got != want {
+	if got := tui.thinkingTokens; got != want {
 		t.Errorf("thinking tokens = %d, want estimate %d", got, want)
 	}
-	if lines := tui.items[0].render(60, false); len(lines) != 1 || lineText(lines[0]) != "✻ thinking 6 tokens" {
-		t.Fatalf("estimated thinking render = %+v", lines)
+	if got := tui.status(); !strings.HasSuffix(got, " · 6 tokens") {
+		t.Errorf("input status = %q, want estimated 6 tokens", got)
 	}
 }
 
@@ -563,5 +563,43 @@ func TestPiBesideFindsOnlyExecutables(t *testing.T) {
 	}
 	if got := piBeside(dir); got != path {
 		t.Fatalf("piBeside = %q, want %q", got, path)
+	}
+}
+
+func TestRestoreHistoryShowsOldConversation(t *testing.T) {
+	tui := &tui{width: 80}
+	raw := []string{
+		`{"role":"user","content":"hello"}`,
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"secret"},{"type":"text","text":"world"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"usage":{"input":10,"output":5,"totalTokens":42}}`,
+		`{"role":"toolResult","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"failed"}],"isError":true}`,
+	}
+	var msgs []json.RawMessage
+	for _, r := range raw {
+		msgs = append(msgs, json.RawMessage(r))
+	}
+	tui.restoreHistory(msgs)
+	if len(tui.items) != 3 {
+		t.Fatalf("restored items = %+v", tui.items)
+	}
+	if tui.items[0].kind != itemUser || tui.items[0].text != "hello" {
+		t.Errorf("user item = %+v", tui.items[0])
+	}
+	if tui.items[1].kind != itemAssistant || tui.items[1].text != "world" {
+		t.Errorf("assistant item = %+v", tui.items[1])
+	}
+	if tui.items[2].kind != itemToolGroup || len(tui.items[2].tools) != 1 || !tui.items[2].tools[0].err {
+		t.Errorf("tool group = %+v", tui.items[2])
+	}
+	if tui.tokens != 42 {
+		t.Errorf("tokens = %d, want 42", tui.tokens)
+	}
+}
+
+func TestWithoutGexiEventsEnv(t *testing.T) {
+	env := []string{"HOME=/x", "GEXI_PANE=p1", "GEXI_SOCKET=/tmp/s", "TERM=xterm"}
+	out := withoutGexiEventsEnv(env)
+	want := []string{"HOME=/x", "TERM=xterm"}
+	if len(out) != len(want) || out[0] != want[0] || out[1] != want[1] {
+		t.Fatalf("env = %v, want %v", out, want)
 	}
 }

@@ -1,0 +1,102 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/justdoswift/sweet/sweet"
+)
+
+// restoreHistory replays a saved Pi conversation into the transcript so
+// sweet --continue and sweet --session <id> reopen with the old chat visible.
+// Thinking stays hidden, tool calls collapse to the same summary rows as a
+// live turn.
+func (t *tui) restoreHistory(raw []json.RawMessage) {
+	type historyMessage struct {
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCallID string          `json:"toolCallId"`
+		IsError    bool            `json:"isError"`
+		Usage      *sweet.Usage    `json:"usage"`
+	}
+	type block struct {
+		Type      string          `json:"type"`
+		Text      string          `json:"text"`
+		ID        string          `json:"id"`
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	parse := func(raw json.RawMessage) (string, int, []toolCall) {
+		if len(raw) == 0 {
+			return "", 0, nil
+		}
+		var text string
+		if json.Unmarshal(raw, &text) == nil {
+			return text, 0, nil
+		}
+		var blocks []block
+		if json.Unmarshal(raw, &blocks) != nil {
+			return "", 0, nil
+		}
+		var sb strings.Builder
+		images := 0
+		var calls []toolCall
+		for _, b := range blocks {
+			switch b.Type {
+			case "text":
+				sb.WriteString(b.Text)
+			case "image":
+				images++
+			case "toolCall":
+				calls = append(calls, toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID})
+			}
+		}
+		return sb.String(), images, calls
+	}
+	type callPos struct{ item, tool int }
+	positions := map[string]callPos{}
+	for _, rm := range raw {
+		var m historyMessage
+		if json.Unmarshal(rm, &m) != nil {
+			continue
+		}
+		switch m.Role {
+		case "user":
+			text, images, _ := parse(m.Content)
+			label := strings.TrimSpace(text)
+			if images > 0 {
+				chips := strings.TrimSpace(strings.Repeat("[image] ", images))
+				if label == "" {
+					label = chips
+				} else {
+					label = chips + " " + label
+				}
+			}
+			if label != "" {
+				t.items = append(t.items, item{kind: itemUser, text: label})
+			}
+		case "assistant":
+			text, _, calls := parse(m.Content)
+			if strings.TrimSpace(text) != "" {
+				t.items = append(t.items, item{kind: itemAssistant, text: text})
+			}
+			if len(calls) > 0 {
+				idx := len(t.items)
+				t.items = append(t.items, item{kind: itemToolGroup, tools: calls})
+				for j, c := range calls {
+					if c.toolID != "" {
+						positions[c.toolID] = callPos{idx, j}
+					}
+				}
+			}
+			if m.Usage != nil && m.Usage.TotalTokens > 0 {
+				t.tokens = m.Usage.TotalTokens
+			}
+		case "toolResult":
+			if pos, ok := positions[m.ToolCallID]; ok && pos.item < len(t.items) && pos.tool < len(t.items[pos.item].tools) {
+				t.items[pos.item].tools[pos.tool].running = false
+				t.items[pos.item].tools[pos.tool].err = m.IsError
+			}
+		}
+	}
+}

@@ -31,6 +31,7 @@ func main() {
 	version := fs.Bool("version", false, "print the version")
 	cont := fs.Bool("continue", false, "resume the newest conversation in this folder")
 	contShort := fs.Bool("c", false, "resume the newest conversation in this folder")
+	session := fs.String("session", "", "resume the session with this path or id")
 	noSession := fs.Bool("no-session", false, "do not save the conversation")
 	model := fs.String("model", "", "model pattern passed to pi")
 	provider := fs.String("provider", "", "provider passed to pi")
@@ -52,6 +53,9 @@ func main() {
 	if *cont || *contShort {
 		piArgs = append(piArgs, "--continue")
 	}
+	if *session != "" {
+		piArgs = append(piArgs, "--session", *session)
+	}
 	if *noSession {
 		piArgs = append(piArgs, "--no-session")
 	}
@@ -66,7 +70,7 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
-	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir})
+	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: withoutGexiEventsEnv(os.Environ())})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sweet:", err)
 		os.Exit(1)
@@ -77,9 +81,45 @@ func main() {
 		code = runOnce(client, prompt)
 	} else {
 		code = runREPL(client)
+		printResumeHint(client)
 	}
 	_ = client.Close()
 	os.Exit(code)
+}
+
+// printResumeHint prints how to come back to this conversation after Sweet
+// quits, as Pi does when its own interactive UI exits.
+func printResumeHint(client *sweet.Client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := client.Call(ctx, map[string]any{"type": "get_state"})
+	if err != nil || !resp.Success {
+		return
+	}
+	var state struct {
+		SessionFile string `json:"sessionFile"`
+		SessionID   string `json:"sessionId"`
+	}
+	if json.Unmarshal(resp.Data, &state) != nil {
+		return
+	}
+	arg := strings.TrimSpace(state.SessionID)
+	if arg == "" {
+		arg = strings.TrimSpace(state.SessionFile)
+	}
+	if arg == "" {
+		return
+	}
+	fmt.Printf("\nTo resume this session:\nsweet --session %s\n", shellArg(arg))
+}
+
+func shellArg(s string) string {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' || r == '/' || r == ':' || r == '@' || r == '+' || r == '~') {
+			return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+		}
+	}
+	return s
 }
 
 // resolvePi picks the pi to run: SWEET_PI when set, the pi that sits beside

@@ -164,24 +164,29 @@ type tui struct {
 
 	busy           bool
 	statusOverride string
-	thinkStarted   time.Time // when the current Thinking status began; zero during tools
+	thinkStarted   time.Time // when the current response (user prompt) began; runs through tools until settled
 	now            func() time.Time
 
 	statsOpen      bool
 	stats          sessionStats
 	turnBase       sessionStats
+	sessionID      string
+	sessionFile    string
+	lastAnswer     string
 	requestStarted time.Time // when the current LLM request began
 	firstTokenAt   time.Time // when its first delta arrived
 	toolStarts     map[string]time.Time
 
-	model         string
-	modelID       string
-	modelProvider string
-	thinking      string
-	tokens        int
-	cwd           string
-	branch        string
-	scroll        int
+	model          string
+	modelID        string
+	modelProvider  string
+	thinking       string
+	tokens         int
+	thinkingTokens int    // current assistant step's thinking token count
+	thinkText      string // streamed thinking text, only used to estimate tokens
+	cwd            string
+	branch         string
+	scroll         int
 
 	expandTools bool
 	toolRows    map[int]bool // screen rows that hold a tool group's summary
@@ -209,6 +214,7 @@ func runTUI(client *sweet.Client) int {
 	t := &tui{client: client, model: "pi", streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
 	t.cwd, t.branch = cwdAndBranch()
 	t.loadState()
+	reportGexiEvent("session.start", "", t.sessionID)
 
 	keys := make(chan keyEvent, 64)
 	go readKeys(os.Stdin, keys)
@@ -259,6 +265,7 @@ func runTUI(client *sweet.Client) int {
 			t.draw()
 		}
 	}
+	reportGexiEvent("session.end", "", t.sessionID)
 	return 0
 }
 
@@ -300,6 +307,8 @@ func (t *tui) loadState() {
 				Provider string `json:"provider"`
 			} `json:"model"`
 			ThinkingLevel string `json:"thinkingLevel"`
+			SessionFile   string `json:"sessionFile"`
+			SessionID     string `json:"sessionId"`
 		}
 		if json.Unmarshal(resp.Data, &state) == nil {
 			if state.Model != nil {
@@ -311,23 +320,15 @@ func (t *tui) loadState() {
 				}
 			}
 			t.thinking = state.ThinkingLevel
+			t.sessionID, t.sessionFile = state.SessionID, state.SessionFile
 		}
 	}
 	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_messages"}); err == nil && resp.Success {
 		var data struct {
-			Messages []struct {
-				Role  string       `json:"role"`
-				Usage *sweet.Usage `json:"usage"`
-			} `json:"messages"`
+			Messages []json.RawMessage `json:"messages"`
 		}
 		if json.Unmarshal(resp.Data, &data) == nil {
-			for i := len(data.Messages) - 1; i >= 0; i-- {
-				m := data.Messages[i]
-				if m.Role == "assistant" && m.Usage != nil && m.Usage.TotalTokens > 0 {
-					t.tokens = m.Usage.TotalTokens
-					break
-				}
-			}
+			t.restoreHistory(data.Messages)
 		}
 	}
 }
@@ -1018,9 +1019,12 @@ func (t *tui) send(text string, images []sweet.Image) {
 	if t.busy {
 		kind = "steer"
 	} else {
+		reportGexiEvent("turn.start", text, t.sessionID)
 		now := t.clockNow()
 		t.busy = true
 		t.thinkStarted = now
+		t.thinkText = ""
+		t.thinkingTokens = 0
 		t.turnBase = t.stats
 		t.stats.turns++
 		t.requestStarted = now
@@ -1083,14 +1087,21 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 		if json.Unmarshal(ev.Message, &msg) == nil && msg.Role == "assistant" {
 			t.streamIdx, t.thinkIdx = -1, -1
+			t.thinkText = ""
+			t.thinkingTokens = 0
 			if t.busy && t.requestStarted.IsZero() {
 				t.requestStarted = t.clockNow()
 				t.firstTokenAt = time.Time{}
 			}
 		}
 	case "message_update":
-		if ev.Usage != nil && ev.Usage.TotalTokens > 0 {
-			t.tokens = ev.Usage.TotalTokens
+		if ev.Usage != nil {
+			if ev.Usage.TotalTokens > 0 {
+				t.tokens = ev.Usage.TotalTokens
+			}
+			if ev.Usage.Reasoning != nil && *ev.Usage.Reasoning > 0 {
+				t.thinkingTokens = *ev.Usage.Reasoning
+			}
 		}
 		if a := ev.AssistantMessageEvent; a != nil {
 			if !t.requestStarted.IsZero() && t.firstTokenAt.IsZero() &&
@@ -1100,14 +1111,17 @@ func (t *tui) onEvent(ev sweet.Record) {
 			switch a.Type {
 			case "thinking_start":
 				t.thinkIdx = -1
+				t.thinkText = ""
+				t.thinkingTokens = 0
 			case "thinking_delta":
 				if a.Delta != "" {
 					t.appendThinking(a.Delta)
 				}
 			case "thinking_end":
 				if a.Content != "" {
-					if idx := t.streamingThinking(); idx >= 0 {
-						t.items[idx].text = a.Content
+					t.thinkText = a.Content
+					if t.thinkingTokens == 0 {
+						t.thinkingTokens = estimateTokens(a.Content)
 					}
 				}
 			case "text_delta":
@@ -1145,10 +1159,14 @@ func (t *tui) onEvent(ev sweet.Record) {
 			}
 		}
 		text, think := textB.String(), thinkB.String()
+		if strings.TrimSpace(text) != "" {
+			t.lastAnswer = text
+		}
 		if strings.TrimSpace(think) != "" {
-			// Thinking is never shown, only its token count. Prefer the
-			// provider's reasoning breakdown; some gateways omit it, so
-			// fall back to a size estimate rather than a misleading zero.
+			// Thinking stays out of the transcript; the input box shows its
+			// token count next to the Thinking timer, as Amp does. Prefer the
+			// provider's reasoning breakdown and fall back to an estimate
+			// when the gateway omits it.
 			thinkTokens := 0
 			if msg.Usage != nil && msg.Usage.Reasoning != nil {
 				thinkTokens = *msg.Usage.Reasoning
@@ -1156,21 +1174,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 			if thinkTokens <= 0 {
 				thinkTokens = estimateTokens(think)
 			}
-			if idx := t.streamingThinking(); idx >= 0 {
-				t.items[idx].text = ""
-				t.items[idx].thinkingTokens = thinkTokens
-			} else if idx := t.streamingAssistant(); idx >= 0 {
-				// Thinking that never streamed still precedes its answer.
-				t.items = append(t.items, item{})
-				copy(t.items[idx+1:], t.items[idx:])
-				t.items[idx] = item{kind: itemThinking, thinkingTokens: thinkTokens}
-				t.streamIdx++
-			} else {
-				t.items = append(t.items, item{kind: itemThinking, thinkingTokens: thinkTokens})
-			}
-		} else if idx := t.streamingThinking(); idx >= 0 {
-			t.removeItem(idx)
+			t.thinkingTokens = thinkTokens
+		} else {
+			t.thinkingTokens = 0
 		}
+		t.thinkText = ""
 		if text != "" {
 			if idx := t.streamingAssistant(); idx >= 0 {
 				t.items[idx].text = text
@@ -1186,7 +1194,6 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 	case "tool_execution_start":
 		t.streamIdx, t.thinkIdx = -1, -1
-		t.thinkStarted = time.Time{}
 		if t.toolStarts == nil {
 			t.toolStarts = map[string]time.Time{}
 		}
@@ -1218,9 +1225,6 @@ func (t *tui) onEvent(ev sweet.Record) {
 				}
 			}
 		}
-		if t.busy && t.thinkStarted.IsZero() && !t.toolRunning() {
-			t.thinkStarted = now
-		}
 		if t.busy && !t.toolRunning() && t.requestStarted.IsZero() {
 			t.requestStarted = now
 			t.firstTokenAt = time.Time{}
@@ -1243,6 +1247,8 @@ func (t *tui) onEvent(ev sweet.Record) {
 			_ = t.client.AnswerExtension(ev.ID, map[string]any{"cancelled": true})
 		}
 	case "agent_settled":
+		reportGexiEvent("turn.end", t.lastAnswer, t.sessionID)
+		t.lastAnswer = ""
 		if d := diffStats(t.stats, t.turnBase); d.steps > 0 || d.llmTime > 0 || d.toolTime > 0 {
 			t.items = append(t.items, item{kind: itemNote, text: turnSummary(d)})
 		}
@@ -1356,20 +1362,10 @@ func (t *tui) streamingAssistant() int {
 }
 
 func (t *tui) appendThinking(delta string) {
-	idx := t.streamingThinking()
-	if idx < 0 {
-		t.items = append(t.items, item{kind: itemThinking, text: delta})
-		t.thinkIdx = len(t.items) - 1
-		return
+	t.thinkText += delta
+	if t.thinkingTokens == 0 {
+		t.thinkingTokens = estimateTokens(t.thinkText)
 	}
-	t.items[idx].text += delta
-}
-
-func (t *tui) streamingThinking() int {
-	if t.thinkIdx >= 0 && t.thinkIdx < len(t.items) && t.items[t.thinkIdx].kind == itemThinking {
-		return t.thinkIdx
-	}
-	return -1
 }
 
 // removeItem drops one item and keeps the streaming indices pointing at the
@@ -1418,21 +1414,27 @@ func (t *tui) status() string {
 	if !t.busy {
 		return ""
 	}
-	if t.toolRunning() {
-		return "Running Tools"
+	tools := t.toolRunning()
+	status := "Thinking"
+	if tools {
+		status = "Running Tools"
 	}
-	if t.thinkStarted.IsZero() {
-		return "Thinking"
+	if !t.thinkStarted.IsZero() {
+		d := t.clockNow().Sub(t.thinkStarted)
+		if d < 0 {
+			d = 0
+		}
+		secs := int(d / time.Second)
+		if secs < 60 {
+			status += fmt.Sprintf(" %ds", secs)
+		} else {
+			status += fmt.Sprintf(" %dm%02ds", secs/60, secs%60)
+		}
 	}
-	d := t.clockNow().Sub(t.thinkStarted)
-	if d < 0 {
-		d = 0
+	if !tools && t.thinkingTokens > 0 {
+		status += " · " + formatCount(t.thinkingTokens) + " tokens"
 	}
-	secs := int(d / time.Second)
-	if secs < 60 {
-		return fmt.Sprintf("Thinking %ds", secs)
-	}
-	return fmt.Sprintf("Thinking %dm%02ds", secs/60, secs%60)
+	return status
 }
 
 func (it *item) render(width int, expandTools bool) []sweet.Line {
