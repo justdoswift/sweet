@@ -40,6 +40,7 @@ func main() {
 	noHarness := fs.Bool("no-harness", false, "start pi without the sweet harness extensions")
 	fusion := fs.Bool("fusion", false, "start in Fusion orchestrator mode (lead plans and delegates to helper subagents)")
 	planD := fs.Bool("plan-d", true, "use Plan D tool layer (default; set --plan-d=false for the original tools)")
+	planVariant := fs.String("plan-variant", "f", "reasoning prompt variant on top of Plan D: d, e or f (default f)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -72,7 +73,7 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
-	env := withFusionEnv(withPlanDEnv(withoutGexiEventsEnv(os.Environ()), *planD), *fusion)
+	env := withPlanVariantEnv(withFusionEnv(withPlanDEnv(withoutGexiEventsEnv(os.Environ()), *planD), *fusion), *planVariant)
 	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: env})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sweet:", err)
@@ -108,6 +109,20 @@ func withPlanDEnv(env []string, on bool) []string {
 		return append(out, "SWEET_PLAN_D=1")
 	}
 	return append(out, "SWEET_PLAN_D=0")
+}
+
+// withPlanVariantEnv selects Plan E or Plan F reasoning guidance on top of
+// Plan D, replacing any inherited variant.
+func withPlanVariantEnv(env []string, variant string) []string {
+	out := withoutEnv(env, "SWEET_PLAN_VARIANT")
+	switch strings.ToLower(strings.TrimSpace(variant)) {
+	case "e":
+		return append(out, "SWEET_PLAN_VARIANT=e")
+	case "f":
+		return append(out, "SWEET_PLAN_VARIANT=f")
+	default:
+		return out
+	}
 }
 
 func withoutEnv(env []string, key string) []string {

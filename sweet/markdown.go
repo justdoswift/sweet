@@ -177,7 +177,13 @@ func wrapRunes(rs []styledRune, prefix, cont []Span, width int) []Line {
 			if r.r != ' ' {
 				for j := len(cur) - 1; j > 0; j-- {
 					if cur[j].r == ' ' {
-						cut = j
+						tailW := 0
+						for _, x := range cur[j+1:] {
+							tailW += runeWidth(x.r)
+						}
+						if tailW <= 24 {
+							cut = j
+						}
 						break
 					}
 				}
@@ -533,7 +539,7 @@ func nodeSpans(n ast.Node, src []byte, style string) []Span {
 	case *ast.String:
 		return []Span{{Text: string(t.Value), Style: style}}
 	case *ast.CodeSpan:
-		return []Span{{Text: textOf(n, src), Style: "36"}}
+		return []Span{{Text: textOf(n, src), Style: "1"}}
 	case *ast.Emphasis:
 		if t.Level >= 2 {
 			return inlineSpans(t, src, withStyle(style, "1"))

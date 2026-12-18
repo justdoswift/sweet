@@ -17,14 +17,15 @@ sweet                 # 当前目录打开 TUI
 sweet -c              # 继续当前目录最近的会话
 sweet "解释这个仓库"    # 单次提问
 sweet --version       # 查看版本
-sweet --plan-d=false  # 使用原始工具层（默认启用 Plan D）
+sweet --plan-variant=d # 只用 Plan D 提示词（默认 Plan F）
+sweet --plan-d=false  # 使用原始工具层（回到 Plan A）
 sweet --fusion        # 使用 Fusion 编排模式
 sweet update          # 检查并安装最新版本
 sweet update --check  # 只检查有没有新版本
 sweet upgrade         # sweet update 的别名
 ```
 
-默认使用 Plan D 工具层：bash 默认 300 秒超时、超时后保留后台进程、长输出保留头尾并保存完整文件、edit 返回改动行、read 图片返回路径，并接受常见参数别名。需要旧工具行为时使用 `--plan-d=false`。
+默认使用 Plan F harness：Plan D 工具层（bash 默认 300 秒超时、超时后保留后台进程、长输出保留头尾并保存完整文件、edit 返回改动行、read 图片返回路径，并接受常见参数别名）加上 Plan F 提示词（行动前查规则、收尾检查、控制思考 token）。可用 `--plan-variant=d` 回到纯 Plan D，或 `--plan-d=false` 回到旧工具层。
 
 更新只替换版本目录并原子切换 `current` 符号链接；正在运行的会话继续用旧版本，重新打开后生效。
 

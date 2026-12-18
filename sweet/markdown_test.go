@@ -32,8 +32,8 @@ func TestRenderMarkdownInlineStyles(t *testing.T) {
 	if !hasSpan(lines, "bold", "1") {
 		t.Fatalf("strong is not bold: %+v", lines)
 	}
-	if !hasSpan(lines, "code", "36") {
-		t.Fatalf("inline code is not styled: %+v", lines)
+	if !hasSpan(lines, "code", "1") {
+		t.Fatalf("inline code is not styled bold: %+v", lines)
 	}
 	if !hasSpan(lines, "em", "3") {
 		t.Fatalf("emphasis is not italic: %+v", lines)

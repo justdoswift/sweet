@@ -95,6 +95,7 @@ func runPlanDScript(t *testing.T, script string) []map[string]any {
 	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
 	// Plan D is the default: an unset/empty SWEET_PLAN_D keeps it enabled.
 	t.Setenv("SWEET_PLAN_D", "")
+	t.Setenv("SWEET_PLAN_VARIANT", "d")
 	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
 
 	args := append(HarnessArgs(), "--no-session")
@@ -248,6 +249,7 @@ text(JSON.stringify({w, e, r, bType: typeof b, bOutput: b.output, bExit: b.exit_
 	}
 	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
 	t.Setenv("SWEET_PLAN_D", "1")
+	t.Setenv("SWEET_PLAN_VARIANT", "d")
 	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
 
 	args := append(HarnessArgs(), "--no-session")

@@ -317,14 +317,38 @@ func TestWithPlanDEnvReplacesInheritedValue(t *testing.T) {
 	}
 }
 
+func TestWithPlanVariantEnvReplacesInheritedValue(t *testing.T) {
+	env := withPlanVariantEnv([]string{"HOME=/x", "SWEET_PLAN_VARIANT=f", "TERM=x"}, "E")
+	want := map[string]string{"HOME": "/x", "TERM": "x", "SWEET_PLAN_VARIANT": "e"}
+	got := map[string]string{}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("env = %v, want %v", env, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("env %s = %q, want %q", k, got[k], v)
+		}
+	}
+	cleared := withPlanVariantEnv(env, "")
+	for _, kv := range cleared {
+		if strings.HasPrefix(kv, "SWEET_PLAN_VARIANT=") {
+			t.Fatalf("clearing variant left %q", kv)
+		}
+	}
+}
+
 // TestFusionLabelShownInInputBox: Fusion mode is visible next to the model.
 func TestFusionLabelShownInInputBox(t *testing.T) {
-	tui := &tui{width: 100, model: "DeepSeek V4.1 Flash", fusion: true}
-	var buf strings.Builder
-	tui.drawBox(&buf, 1, 100, [][]rune{[]rune("hi")})
-	top := boxRows(buf.String())[1]
-	if !strings.Contains(top, "DeepSeek V4.1 Flash · Fusion") {
-		t.Errorf("top border = %q, want Fusion label", top)
+	tui := &tui{width: 100, height: 20, model: "DeepSeek V4.1 Flash", fusion: true}
+	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
+	if !strings.Contains(footer, "DeepSeek V4.1 Flash · Fusion") {
+		t.Errorf("footer = %q, want Fusion label", footer)
 	}
 }
 

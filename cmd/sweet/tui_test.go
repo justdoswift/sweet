@@ -43,80 +43,93 @@ func boxRows(out string) map[int]string {
 	return rows
 }
 
-func TestDrawBoxFitsWidth(t *testing.T) {
+func TestFrameFitsWidthAcrossTerminalSizes(t *testing.T) {
 	cases := []struct {
 		w      int
 		cwd    string
 		branch string
-		busy   bool
 	}{
-		{40, "~/src/gexi", "main", false},
-		{60, "~/src/gexi", "main", true},
-		{100, "~/src/gexi", "main", true},
-		{100, "/private/var/folders/29/40drlvjn4lg9gttsjzzbthtm0000gn/T/TestTmpSweetTUIShot4232131778/002/project", "main", true},
+		{40, "~/src/gexi", "main"},
+		{60, "~/src/gexi", "main"},
+		{100, "~/src/gexi", "main"},
+		{140, "/private/var/folders/29/40drlvjn4lg9gttsjzzbthtm0000gn/T/TestTmpSweetTUIShot4232131778/002/project", "feature/long-branch-name"},
 	}
 	for _, c := range cases {
 		tui := &tui{
-			width: c.w, model: "deepseek v4.1 flash", tokens: 26090000,
-			cwd: c.cwd, branch: c.branch, busy: c.busy,
-			items: []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true}}}},
+			width: c.w, height: 20, model: "deepseek v4.1 flash", tokens: 26090000,
+			cwd: c.cwd, branch: c.branch, busy: true,
+			input: []rune("hello"),
+			items: []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true, ops: []toolOp{{name: "bash"}}}}}},
 		}
-		var buf strings.Builder
-		tui.drawBox(&buf, 1, c.w, [][]rune{[]rune("hello")})
-		rows := boxRows(buf.String())
-		for row, text := range rows {
-			if got := sweet.DisplayWidth(text); got > c.w {
-				t.Errorf("width %d row %d is %d cells: %q", c.w, row, got, text)
+		rows := frameSegments(tui.frame())
+		for row, segs := range rows {
+			if row < 1 || row > tui.height {
+				t.Errorf("width %d: cursor addressed out-of-range row %d", c.w, row)
+			}
+			for _, seg := range segs {
+				if got := sweet.DisplayWidth(seg); got > c.w {
+					t.Errorf("width %d row %d is %d cells: %q", c.w, row, got, seg)
+				}
 			}
 		}
-		top, ok := rows[1]
-		if !ok {
-			t.Fatalf("width %d: no top border row", c.w)
+		top := strings.Join(rows[1], "")
+		if !strings.Contains(top, "sweet") {
+			t.Errorf("width %d: top bar missing brand: %q", c.w, top)
 		}
-		if !strings.HasPrefix(top, "╭") || !strings.HasSuffix(top, "╮") {
-			t.Errorf("width %d: top border %q does not close", c.w, top)
+		inputRow := strings.Join(rows[tui.height], "")
+		if !strings.Contains(inputRow, "› hello") {
+			t.Errorf("width %d: input row = %q", c.w, inputRow)
 		}
-		if got := sweet.DisplayWidth(top); got != c.w {
-			t.Errorf("width %d: top border is %d cells: %q", c.w, got, top)
-		}
-		bottom := rows[3]
-		if !strings.HasPrefix(bottom, "╰") || !strings.HasSuffix(bottom, "╯") {
-			t.Errorf("width %d: bottom border %q does not close", c.w, bottom)
-		}
-		if got := sweet.DisplayWidth(bottom); got != c.w {
-			t.Errorf("width %d: bottom border is %d cells: %q", c.w, got, bottom)
-		}
-		mid := rows[2]
-		if !strings.HasPrefix(mid, "│") || !strings.HasSuffix(mid, "│") {
-			t.Errorf("width %d: input row %q does not close", c.w, mid)
-		}
-		if got := sweet.DisplayWidth(mid); got != c.w {
-			t.Errorf("width %d: input row is %d cells: %q", c.w, got, mid)
+		footer := strings.Join(rows[tui.height-1], "")
+		if !strings.Contains(footer, "Running bash") {
+			t.Errorf("width %d: footer = %q", c.w, footer)
 		}
 	}
 }
 
-// TestDrawBoxLongCwdAndStatusStayInsideBorder: the bottom status and cwd each
-// fit on their own, but together they must not overflow the border; otherwise
-// the terminal wraps the line and scrolls the input box upward.
-func TestDrawBoxLongCwdAndStatusStayInsideBorder(t *testing.T) {
+// TestFooterShowsLastFolderNotLongPath: the footer keeps the checkout label
+// within 20 cells and shows only the last folder for a long path.
+func TestFooterShowsLastFolderNotLongPath(t *testing.T) {
 	tui := &tui{
-		width: 80, model: "deepseek v4.1 flash",
+		width: 80, height: 20, model: "deepseek v4.1 flash",
 		cwd:    "/Users/gepeng/Library/Application Support/Gexi/worktrees/novelmaker-7203afad/omnislash",
 		branch: "omnislash", busy: true,
-		items: []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true}}}},
+		input: []rune("hello"),
+		items: []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true, ops: []toolOp{{name: "bash"}}}}}},
 	}
-	var buf strings.Builder
-	tui.drawBox(&buf, 1, 80, [][]rune{[]rune("hello")})
-	bottom := boxRows(buf.String())[3]
-	if got := sweet.DisplayWidth(bottom); got > 80 {
-		t.Errorf("bottom border width = %d, want <= 80: %q", got, bottom)
+	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
+	if got := sweet.DisplayWidth(footer); got > 80 {
+		t.Errorf("footer width = %d, want <= 80: %q", got, footer)
 	}
-	if !strings.Contains(bottom, "Running bash") {
-		t.Errorf("bottom border lost the status: %q", bottom)
+	if !strings.Contains(footer, "Running") || !strings.Contains(footer, "bash") {
+		t.Errorf("footer lost the status: %q", footer)
 	}
-	if strings.Contains(bottom, "omnislash") {
-		t.Errorf("bottom border kept the long cwd despite overflow: %q", bottom)
+	if !strings.Contains(footer, "omnislash") || strings.Contains(footer, "Library/Application Support") {
+		t.Errorf("footer should show only the last folder, got: %q", footer)
+	}
+}
+
+func TestShortLocationFitsTwentyCells(t *testing.T) {
+	cases := []struct {
+		cwd, branch string
+		want        string
+	}{
+		{"~/src/gexi", "main", "~/src/gexi (main)"},
+		{"/very/long/path/to/gexi", "main", "gexi (main)"},
+		{"/Users/gepeng/Library/Application Support/Gexi/worktrees/novelmaker-7203afad/omnislash", "omnislash", "omnislash"},
+		{"/a/b/" + strings.Repeat("x", 30), "main", strings.Repeat("x", 19) + "…"},
+		{"/a/b/" + strings.Repeat("中", 12), "", strings.Repeat("中", 9) + "…"},
+		{"/", "main", "/ (main)"},
+		{"~", "", "~"},
+	}
+	for _, c := range cases {
+		got := shortLocation(c.cwd, c.branch, locationMaxWidth)
+		if got != c.want {
+			t.Errorf("shortLocation(%q, %q) = %q, want %q", c.cwd, c.branch, got, c.want)
+		}
+		if sweet.DisplayWidth(got) > locationMaxWidth {
+			t.Errorf("shortLocation(%q, %q) width = %d, want <= %d", c.cwd, c.branch, sweet.DisplayWidth(got), locationMaxWidth)
+		}
 	}
 }
 
@@ -162,22 +175,22 @@ func TestStatusShowsStreamingWhileAnswerStreams(t *testing.T) {
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
 	now = base.Add(3 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "Hello"}})
-	if got := tui.status(); got != "Streaming 3s" {
-		t.Fatalf("status while streaming = %q, want Streaming 3s", got)
+	if got := tui.status(); got != "Streaming · 3s" {
+		t.Fatalf("status while streaming = %q, want Streaming · 3s", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "hm"}})
-	if got := tui.status(); !strings.HasPrefix(got, "Thinking 4s") {
+	if got := tui.status(); !strings.HasPrefix(got, "Thinking · 4s") {
 		t.Errorf("status while thinking = %q", got)
 	}
 	now = base.Add(5 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: json.RawMessage(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running bash 5s" {
+	if got := tui.status(); got != "Running bash · 5s" {
 		t.Errorf("status while running tool = %q", got)
 	}
 	now = base.Add(6 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); !strings.HasPrefix(got, "Thinking 6s") {
+	if got := tui.status(); !strings.HasPrefix(got, "Thinking · 6s") {
 		t.Errorf("status after tool = %q", got)
 	}
 }
@@ -257,17 +270,18 @@ func TestFrameStaysInsideTerminalWhileScrolling(t *testing.T) {
 				}
 			}
 		}
-		bottom := strings.Join(rows[tui.height], "")
-		if !strings.Contains(bottom, "╰") || !strings.Contains(bottom, "╯") {
-			t.Errorf("scroll %d: bottom border is not on the last row: %q", scroll, bottom)
+		footerRow := tui.height - 1
+		topbar := strings.Join(rows[1], "")
+		if !strings.Contains(topbar, "sweet") || !strings.Contains(topbar, "omnislash") {
+			t.Errorf("scroll %d: top bar missing: %q", scroll, topbar)
 		}
-		top := strings.Join(rows[tui.height-2], "")
-		if !strings.Contains(top, "╭") || !strings.Contains(top, "╮") {
-			t.Errorf("scroll %d: input box top is not fixed at the bottom: %q", scroll, top)
+		footer := strings.Join(rows[footerRow], "")
+		if !strings.Contains(footer, "Running") || !strings.Contains(footer, "bash") || !strings.Contains(footer, "─") {
+			t.Errorf("scroll %d: footer hairline row missing: %q", scroll, footer)
 		}
-		inputRow := strings.Join(rows[tui.height-1], "")
-		if !strings.Contains(inputRow, "│") {
-			t.Errorf("scroll %d: input row missing: %q", scroll, inputRow)
+		inputRow := strings.Join(rows[tui.height], "")
+		if !strings.Contains(inputRow, "›") || !strings.Contains(inputRow, "请继续检查") {
+			t.Errorf("scroll %d: input row missing or moved: %q", scroll, inputRow)
 		}
 	}
 }
@@ -427,17 +441,16 @@ func TestModelPickerFiltersAndCyclesEffort(t *testing.T) {
 	}
 }
 
-func TestDrawBoxRecordsModelHit(t *testing.T) {
-	tui := &tui{width: 80, model: "GPT-6.3 Astra", tokens: 16600, cwd: "~/src/gexi", branch: "main"}
-	var buf strings.Builder
-	tui.drawBox(&buf, 5, 80, [][]rune{[]rune("hi")})
+func TestFrameRecordsModelHit(t *testing.T) {
+	tui := &tui{width: 80, height: 20, model: "GPT-6.3 Astra", tokens: 16600, cwd: "~/src/gexi", branch: "main"}
+	rows := frameSegments(tui.frame())
 	hit := tui.modelHit
-	if hit.row != 5 || hit.x2 <= hit.x1 || hit.x2 > 80 {
+	if hit.row != tui.height-1 || hit.x2 <= hit.x1 || hit.x2 > 80 {
 		t.Fatalf("modelHit = %+v", hit)
 	}
-	row := boxRows(buf.String())[5]
+	row := strings.Join(rows[hit.row], "")
 	if !strings.Contains(row, "GPT-6.3 Astra") {
-		t.Fatalf("top border = %q", row)
+		t.Fatalf("footer row = %q", row)
 	}
 }
 
@@ -511,6 +524,31 @@ func TestModelPickerMouseHits(t *testing.T) {
 	}
 }
 
+// TestPanelsCloseTheirRightBorder: every picker/stats row is exactly the panel
+// width, so the right border lines up with the top and bottom corners.
+func TestPanelsCloseTheirRightBorder(t *testing.T) {
+	tui := &tui{
+		width: 80,
+		picker: modelPicker{
+			open:   true,
+			models: []modelInfo{{ID: "a", Name: "Model A", Provider: "p", ContextWindow: 128000}},
+			levels: []string{"off", "high"},
+		},
+	}
+	for _, line := range tui.pickerLines(80) {
+		if w := line.Width(); w != 80 {
+			t.Errorf("picker line width = %d, want 80: %q", w, lineText(line))
+		}
+	}
+	tui.picker.open = false
+	tui.statsOpen = true
+	for _, line := range tui.statsLines(80) {
+		if w := line.Width(); w != 80 {
+			t.Errorf("stats line width = %d, want 80: %q", w, lineText(line))
+		}
+	}
+}
+
 func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
 	now := base
@@ -525,7 +563,7 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if tui.thinkingTokens <= 0 {
 		t.Fatalf("live thinking token estimate = %d", tui.thinkingTokens)
 	}
-	if got := tui.status(); !strings.HasPrefix(got, "Thinking 0s · ") || !strings.HasSuffix(got, " tokens") {
+	if got := tui.status(); !strings.HasPrefix(got, "Thinking · 0s · ") || !strings.HasSuffix(got, " tokens") {
 		t.Fatalf("input status while thinking = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "答案"}})
@@ -544,8 +582,8 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if got := tui.items[0].text; got != "最终答案" {
 		t.Errorf("answer text = %q", got)
 	}
-	if got := tui.status(); got != "Thinking 0s · 1,234 tokens" {
-		t.Errorf("input status = %q, want Thinking 0s · 1,234 tokens", got)
+	if got := tui.status(); got != "Thinking · 0s · 1,234 tokens" {
+		t.Errorf("input status = %q, want Thinking · 0s · 1,234 tokens", got)
 	}
 	if tui.streamIdx != -1 || tui.thinkIdx != -1 {
 		t.Errorf("stream indices not reset: %d %d", tui.streamIdx, tui.thinkIdx)
@@ -556,20 +594,20 @@ func TestThinkingStatusShowsElapsedTime(t *testing.T) {
 	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
 	now := base
 	tui := &tui{width: 80, busy: true, thinkStarted: base, now: func() time.Time { return now }}
-	if got := tui.status(); got != "Thinking 0s" {
+	if got := tui.status(); got != "Thinking · 0s" {
 		t.Fatalf("status at start = %q", got)
 	}
-	var buf strings.Builder
-	tui.drawBox(&buf, 1, 80, [][]rune{[]rune("hello")})
-	if bottom := boxRows(buf.String())[3]; !strings.Contains(bottom, "~ Thinking 0s") {
-		t.Errorf("input box bottom = %q, want Thinking timer", bottom)
+	tui.height = 20
+	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
+	if !strings.Contains(footer, "Thinking · 0s") {
+		t.Errorf("footer = %q, want Thinking timer", footer)
 	}
 	now = base.Add(3 * time.Second)
-	if got := tui.status(); got != "Thinking 3s" {
+	if got := tui.status(); got != "Thinking · 3s" {
 		t.Errorf("status after 3s = %q", got)
 	}
 	now = base.Add(65 * time.Second)
-	if got := tui.status(); got != "Thinking 1m05s" {
+	if got := tui.status(); got != "Thinking · 1m05s" {
 		t.Errorf("status after 65s = %q", got)
 	}
 }
@@ -579,16 +617,16 @@ func TestResponseTimerRunsThroughTools(t *testing.T) {
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running bash 0s" {
+	if got := tui.status(); got != "Running bash · 0s" {
 		t.Fatalf("status during tool = %q", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); got != "Thinking 4s" {
+	if got := tui.status(); got != "Thinking · 4s" {
 		t.Errorf("status after tool = %q, want total response timer to continue", got)
 	}
 	now = base.Add(6 * time.Second)
-	if got := tui.status(); got != "Thinking 6s" {
+	if got := tui.status(); got != "Thinking · 6s" {
 		t.Errorf("status 6s after start = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
@@ -602,25 +640,25 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running bash 0s" {
+	if got := tui.status(); got != "Running bash · 0s" {
 		t.Fatalf("status during bash = %q", got)
 	}
 	now = base.Add(2 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c1"})
-	if got := tui.status(); got != "Thinking 2s" {
+	if got := tui.status(); got != "Thinking · 2s" {
 		t.Errorf("status after bash = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "codemode", ToolCallID: "c2", Args: []byte(`{"code":"..."}`)})
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c2/1", ParentToolCallID: "c2", Args: []byte(`{"command":"python3 -m pip install foo"}`)})
-	if got := tui.status(); got != "Running bash (setup) 2s" {
+	if got := tui.status(); got != "Running bash (setup) · 2s" {
 		t.Fatalf("status during setup = %q", got)
 	}
-	var box strings.Builder
-	tui.drawBox(&box, 1, 80, [][]rune{[]rune("hello")})
-	if bottom := boxRows(box.String())[3]; !strings.Contains(bottom, "~ Running bash (setup) 2s") {
-		t.Errorf("input box bottom = %q, want setup phase and elapsed time", bottom)
-	} else if w := sweet.DisplayWidth(bottom); w > 80 {
-		t.Errorf("input box bottom width = %d, want <= 80: %q", w, bottom)
+	tui.height = 20
+	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
+	if !strings.Contains(footer, "Running bash (setup) · 2s") {
+		t.Errorf("footer = %q, want setup phase and elapsed time", footer)
+	} else if w := sweet.DisplayWidth(footer); w > 80 {
+		t.Errorf("footer width = %d, want <= 80: %q", w, footer)
 	}
 	now = base.Add(5 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c2/1", ParentToolCallID: "c2", DurationMs: 3000})
@@ -694,7 +732,7 @@ func TestPasteTextStaysInTheInput(t *testing.T) {
 }
 
 func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
-	tui := &tui{width: 80}
+	tui := &tui{width: 80, height: 20}
 	tui.attachImage([]byte{0x89, 'P', 'N', 'G'})
 	if len(tui.images) != 1 || tui.images[0].Type != "image" || tui.images[0].MimeType != "image/png" {
 		t.Fatalf("images = %+v", tui.images)
@@ -702,16 +740,21 @@ func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
 	if labels := tui.attachmentLabels(80); len(labels) != 1 || labels[0] != "[image 1]" {
 		t.Fatalf("labels = %+v", labels)
 	}
-	var buf strings.Builder
-	tui.drawBox(&buf, 1, 80, [][]rune{[]rune("describe this")})
-	rows := boxRows(buf.String())
-	if !strings.Contains(rows[2], "[image 1]") {
-		t.Errorf("attachment row = %q", rows[2])
+	tui.input = []rune("describe this")
+	tui.cursor = len(tui.input)
+	rows := frameSegments(tui.frame())
+	footerRow := tui.height - 2
+	if status := strings.Join(rows[footerRow], ""); !strings.Contains(status, "─") {
+		t.Errorf("hairline row = %q", status)
 	}
-	if rows[4] == "" || !strings.HasPrefix(rows[4], "╰") || !strings.HasSuffix(rows[4], "╯") {
-		t.Errorf("bottom border with attachment = %q", rows[4])
+	if attach := strings.Join(rows[tui.height-1], ""); !strings.Contains(attach, "[image 1]") {
+		t.Errorf("attachment row = %q", attach)
+	}
+	if input := strings.Join(rows[tui.height], ""); !strings.Contains(input, "› describe this") {
+		t.Errorf("input row = %q", input)
 	}
 	// Backspace at the start removes the attachment.
+	tui.cursor = 0
 	tui.onKey(keyEvent{kind: keyBackspace})
 	if len(tui.images) != 0 {
 		t.Fatalf("backspace did not remove image: %+v", tui.images)

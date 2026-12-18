@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1666,9 +1667,9 @@ func (t *tui) status() string {
 		}
 		secs := int(d / time.Second)
 		if secs < 60 {
-			status += fmt.Sprintf(" %ds", secs)
+			status += fmt.Sprintf(" · %ds", secs)
 		} else {
-			status += fmt.Sprintf(" %dm%02ds", secs/60, secs%60)
+			status += fmt.Sprintf(" · %dm%02ds", secs/60, secs%60)
 		}
 	}
 	if status == "Thinking" || strings.HasPrefix(status, "Thinking ") {
@@ -1729,7 +1730,7 @@ func (t *tui) runningToolStatus() string {
 func (it *item) render(width int, expandTools bool) []sweet.Line {
 	switch it.kind {
 	case itemUser:
-		return sweet.WrapText(it.text, []sweet.Span{{Text: "› ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "")
+		return sweet.WrapText(it.text, []sweet.Span{{Text: "› ", Style: "1"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "")
 	case itemAssistant:
 		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
 			it.lines = sweet.RenderMarkdown(it.text, width)
@@ -1772,7 +1773,16 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		if expandTools {
 			arrow = "▾"
 		}
-		out := []sweet.Line{{{Text: marker + " ", Style: markerStyle}, {Text: summary, Style: ""}, {Text: " " + arrow, Style: "2"}}}
+		primary, rest := summary, ""
+		if i := strings.Index(summary, ", "); i >= 0 {
+			primary, rest = summary[:i], summary[i:]
+		}
+		line := sweet.Line{{Text: marker + " ", Style: markerStyle}, {Text: primary, Style: "1"}}
+		if rest != "" {
+			line = append(line, summaryDetailSpans(rest)...)
+		}
+		line = append(line, sweet.Span{Text: " " + arrow, Style: "2"})
+		out := []sweet.Line{line}
 		if expandTools {
 			for _, tool := range it.tools {
 				out = append(out, tool.renderExpanded(width)...)
@@ -1787,6 +1797,36 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		return sweet.WrapText(it.text, []sweet.Span{{Text: "· ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
 	}
 	return nil
+}
+
+// summaryDetailSpans renders the secondary half of the tool summary dim,
+// keeping added/removed line counts in the Gexi diff colors.
+func summaryDetailSpans(s string) []sweet.Span {
+	var out []sweet.Span
+	start := 0
+	flush := func(end int) {
+		if end > start {
+			out = append(out, sweet.Span{Text: s[start:end], Style: "2"})
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		if (s[i] == '+' || s[i] == '-') && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
+			j := i + 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			flush(i)
+			style := "32"
+			if s[i] == '-' {
+				style = "31"
+			}
+			out = append(out, sweet.Span{Text: s[i:j], Style: style})
+			start = j
+			i = j - 1
+		}
+	}
+	flush(len(s))
+	return out
 }
 
 func (t *tui) draw() {
@@ -1804,26 +1844,40 @@ func (t *tui) frame() string {
 	if w < 24 || h < 6 {
 		return ""
 	}
-	innerW := w - 4
-	if innerW < 1 {
-		innerW = 1
+	left, contentW := contentGeometry(w)
+	inputW := contentW - 2
+	if inputW < 1 {
+		inputW = 1
 	}
-	inputLines := wrapInput(t.input, innerW)
+	inputLines := wrapInput(t.input, inputW)
 	if len(inputLines) > 6 {
 		inputLines = inputLines[len(inputLines)-6:]
 	}
-	attachments := t.attachmentLabels(innerW)
-	boxH := len(inputLines) + len(attachments) + 2
-	boxTop := h - boxH + 1
-	panel := t.pickerLines(w)
+	attachments := t.attachmentLabels(inputW)
+	inputBottom := h
+	inputTop := inputBottom - len(inputLines) + 1
+	attachTop := inputTop - len(attachments)
+	footerRow := attachTop - 1
+	panel := t.pickerLines(contentW)
 	if t.statsOpen {
-		panel = t.statsLines(w)
+		panel = t.statsLines(contentW)
 	}
 	panelH := len(panel)
-	transH := boxTop - 1
+	panelTop := 0
+	transTop := 2
+	transBottom := footerRow - 1
 	if panelH > 0 {
-		transH = boxTop - 2 - panelH
+		panelBottom := footerRow - 1
+		panelTop = panelBottom - panelH + 1
+		if panelTop < 2 {
+			panelTop = 2
+		}
+		transBottom = panelTop - 1
 	}
+	if transBottom < transTop {
+		transBottom = transTop
+	}
+	transH := transBottom - transTop + 1
 	if transH < 1 {
 		transH = 1
 	}
@@ -1831,7 +1885,7 @@ func (t *tui) frame() string {
 	var lines []sweet.Line
 	var toolLines []int
 	for i := range t.items {
-		rendered := t.items[i].render(w, t.expandTools)
+		rendered := t.items[i].render(contentW, t.expandTools)
 		if len(rendered) == 0 {
 			continue
 		}
@@ -1841,7 +1895,9 @@ func (t *tui) frame() string {
 		if t.items[i].kind == itemToolGroup {
 			toolLines = append(toolLines, len(lines))
 		}
-		lines = append(lines, rendered...)
+		for _, l := range rendered {
+			lines = append(lines, clipLine(l, contentW))
+		}
 	}
 
 	total := len(lines)
@@ -1857,14 +1913,88 @@ func (t *tui) frame() string {
 	}
 	end := total - t.scroll
 	start := end - transH
-	if start < 0 {
-		start = 0
+
+	screen := make([]sweet.Line, h+1)
+	put := func(row int, line sweet.Line) {
+		if row < 1 || row > h || len(line) == 0 {
+			return
+		}
+		line = clipLine(line, contentW)
+		if left > 0 {
+			line = append(sweet.Line{{Text: strings.Repeat(" ", left)}}, line...)
+		}
+		screen[row] = line
+	}
+
+	t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = 0, 0, 0
+	put(1, t.topbarLine(contentW))
+
+	t.pickerModelRows = map[int]int{}
+	t.pickerEffortRow = 0
+	t.pickerEffortHits = nil
+	t.pickerTop, t.pickerBottom = 0, 0
+	if panelH > 0 {
+		t.pickerTop, t.pickerBottom = panelTop, panelTop+panelH-1
+		for rel, idx := range t.picker.hitModels {
+			t.pickerModelRows[panelTop+rel] = idx
+		}
+		if t.picker.hitEffort > 0 {
+			t.pickerEffortRow = panelTop + t.picker.hitEffort
+			hits := make([]effortHit, 0, len(t.picker.hitEffortAt))
+			for _, e := range t.picker.hitEffortAt {
+				e.X1 += left
+				e.X2 += left
+				hits = append(hits, e)
+			}
+			t.pickerEffortHits = hits
+		}
+		for i, line := range panel {
+			put(panelTop+i, line)
+		}
 	}
 
 	t.toolRows = map[int]bool{}
 	for _, idx := range toolLines {
-		if row := idx - start + 1; row >= 1 && row <= transH {
+		row := transTop + (idx - start)
+		if idx >= 0 && row >= transTop && row <= transBottom {
 			t.toolRows[row] = true
+		}
+	}
+	for row := transTop; row <= transBottom; row++ {
+		idx := start + (row - transTop)
+		if idx >= 0 && idx < total {
+			put(row, lines[idx])
+		}
+	}
+
+	for i, label := range attachments {
+		put(attachTop+i, sweet.Line{{Text: label, Style: "2"}})
+	}
+	for i, line := range inputLines {
+		row := inputTop + i
+		var spans sweet.Line
+		if i == 0 {
+			spans = append(spans, sweet.Span{Text: "› ", Style: "1"})
+		} else {
+			spans = append(spans, sweet.Span{Text: "  "})
+		}
+		text := string(line)
+		spans = append(spans, sweet.Span{Text: text})
+		if i == 0 {
+			hint := "⏎ send"
+			if used := 2 + sweet.DisplayWidth(text); used+sweet.DisplayWidth(hint)+2 <= contentW {
+				spans = append(spans, sweet.Span{Text: strings.Repeat(" ", contentW-used-sweet.DisplayWidth(hint))}, sweet.Span{Text: hint, Style: "2"})
+			}
+		}
+		put(row, spans)
+	}
+	footer, modelStart, modelW := t.footerLine(contentW)
+	if footerRow >= 1 && footerRow <= h {
+		put(footerRow, footer)
+		if modelStart >= 0 && modelW > 0 {
+			t.modelHit.row = footerRow
+			t.modelHit.x1 = left + modelStart + 1
+			t.modelHit.x2 = t.modelHit.x1 + modelW - 1
 		}
 	}
 
@@ -1872,37 +2002,29 @@ func (t *tui) frame() string {
 	// Hide the cursor and use synchronized output for the whole frame: rapid
 	// wheel redraws then show no wandering cursor or half-painted screen.
 	buf.WriteString("\x1b[?25l\x1b[?2026h")
-	for row := 0; row < transH; row++ {
-		buf.WriteString("\x1b[" + strconv.Itoa(row+1) + ";1H\x1b[0m\x1b[K")
-		if idx := start + row; idx >= 0 && idx < total {
-			buf.WriteString(clipLine(lines[idx], w).ANSI())
-			buf.WriteString("\x1b[0m")
-		}
-	}
-	t.pickerModelRows = map[int]int{}
-	t.pickerEffortRow = 0
-	t.pickerEffortHits = nil
-	t.pickerTop, t.pickerBottom = 0, 0
-	if panelH > 0 {
-		panelTop := boxTop - 1 - panelH
-		t.pickerTop, t.pickerBottom = panelTop, panelTop+panelH-1
-		for rel, idx := range t.picker.hitModels {
-			t.pickerModelRows[panelTop+rel] = idx
-		}
-		if t.picker.hitEffort > 0 {
-			t.pickerEffortRow = panelTop + t.picker.hitEffort
-			t.pickerEffortHits = t.picker.hitEffortAt
-		}
-		for i, line := range panel {
-			row := panelTop + i
-			buf.WriteString("\x1b[" + strconv.Itoa(row) + ";1H\x1b[0m\x1b[K")
+	for row := 1; row <= h; row++ {
+		buf.WriteString("\x1b[" + strconv.Itoa(row) + ";1H\x1b[0m\x1b[K")
+		if line := screen[row]; len(line) > 0 {
 			buf.WriteString(clipLine(line, w).ANSI())
 			buf.WriteString("\x1b[0m")
 		}
 	}
-	t.drawBox(&buf, boxTop, w, inputLines)
 	curRow, curCol := inputCursor(inputLines, t.cursor)
-	buf.WriteString("\x1b[" + strconv.Itoa(boxTop+1+len(attachments)+curRow) + ";" + strconv.Itoa(3+curCol) + "H\x1b[?25h\x1b[?2026l")
+	cursorRow := inputTop + curRow
+	cursorCol := left + 3 + curCol
+	if cursorRow < 1 {
+		cursorRow = 1
+	}
+	if cursorRow > h {
+		cursorRow = h
+	}
+	if cursorCol < 1 {
+		cursorCol = 1
+	}
+	if cursorCol > w {
+		cursorCol = w
+	}
+	buf.WriteString("\x1b[" + strconv.Itoa(cursorRow) + ";" + strconv.Itoa(cursorCol) + "H\x1b[?25h\x1b[?2026l")
 	return buf.String()
 }
 
@@ -1940,137 +2062,272 @@ func clipLine(line sweet.Line, width int) sweet.Line {
 	return out
 }
 
-func (t *tui) drawBox(buf *strings.Builder, top, w int, inputLines [][]rune) {
-	t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = 0, 0, 0
-	inner := w - 2
-	if inner < 1 {
-		inner = 1
+const (
+	contentMaxWidth = 116
+	contentPadX     = 2
+)
+
+// contentGeometry places the terminal UI in a centered reading column on wide
+// terminals and leaves a two-cell margin on narrow ones.
+func contentGeometry(width int) (left, contentW int) {
+	if width <= 0 {
+		return 0, 0
 	}
-	// Top border: tokens and model sit on the right of the line.
-	var label []sweet.Span
-	if t.tokens > 0 {
-		label = append(label, sweet.Span{Text: formatTokens(t.tokens), Style: "2"})
-		label = append(label, sweet.Span{Text: " — ", Style: "2"})
+	if width >= contentMaxWidth+2*contentPadX {
+		return (width - contentMaxWidth) / 2, contentMaxWidth
 	}
-	label = append(label, sweet.Span{Text: t.model, Style: "32"})
-	if t.fusion {
-		label = append(label, sweet.Span{Text: " · Fusion", Style: "2"})
-	}
-	labelW := spansWidth(label)
-	if labelW > inner-5 {
-		// Too narrow for the full label: keep the model alone.
-		label = []sweet.Span{{Text: t.model, Style: "32"}}
-		labelW = spansWidth(label)
-	}
-	if labelW > inner-5 {
-		label = nil
-		labelW = 0
-	}
-	left := inner
-	if labelW > 0 {
-		left = inner - labelW - 3 // a space either side and one dash after
-	}
-	if left < 0 {
+	left = contentPadX
+	contentW = width - 2*contentPadX
+	if contentW < 16 {
 		left = 0
+		contentW = width
 	}
-	buf.WriteString("\x1b[" + strconv.Itoa(top) + ";1H\x1b[0m\x1b[K\x1b[2m╭" + strings.Repeat("─", left))
-	if labelW > 0 {
-		t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = top, left+3, left+2+labelW
-		buf.WriteString("\x1b[0m\x1b[2m \x1b[0m")
-		for _, s := range label {
-			buf.WriteString("\x1b[" + s.Style + "m" + s.Text + "\x1b[0m")
-		}
-		buf.WriteString("\x1b[2m ─╮\x1b[0m")
-	} else {
-		buf.WriteString("╮\x1b[0m")
-	}
+	return left, contentW
+}
 
-	// Attached-image chips sit above the input text, inside the box.
-	attachments := t.attachmentLabels(inner - 2)
-	for i, label := range attachments {
-		buf.WriteString("\x1b[" + strconv.Itoa(top+1+i) + ";1H\x1b[0m\x1b[K\x1b[2m│\x1b[0m ")
-		buf.WriteString("\x1b[36m" + label + "\x1b[0m")
-		if pad := inner - 2 - sweet.DisplayWidth(label); pad > 0 {
-			buf.WriteString(strings.Repeat(" ", pad))
+func trimWorktreeHash(name string) string {
+	if len(name) > 9 && name[len(name)-9] == '-' {
+		ok := true
+		for _, c := range name[len(name)-8:] {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+				ok = false
+				break
+			}
 		}
-		buf.WriteString(" \x1b[2m│\x1b[0m")
+		if ok {
+			return name[:len(name)-9]
+		}
 	}
-	// Input lines between the borders.
-	for i, line := range inputLines {
-		buf.WriteString("\x1b[" + strconv.Itoa(top+1+len(attachments)+i) + ";1H\x1b[0m\x1b[K\x1b[2m│\x1b[0m ")
-		col := 0
-		for _, r := range line {
-			buf.WriteRune(r)
-			col += sweet.RuneWidth(r)
-		}
-		if pad := inner - 2 - col; pad > 0 {
-			buf.WriteString(strings.Repeat(" ", pad))
-		}
-		buf.WriteString(" \x1b[2m│\x1b[0m")
-	}
+	return name
+}
 
-	// Bottom border: run state on the left, folder and branch on the right.
-	// Keep both sides inside the border: a long cwd plus a status can each fit
-	// alone yet overflow together, which makes the terminal wrap and scroll the
-	// whole input box upward.
-	status := t.status()
-	if status != "" {
-		if maxStatus := inner - 6; maxStatus < 1 {
-			status = ""
-		} else if sweet.DisplayWidth(status) > maxStatus {
-			status = truncateDisplay(status, maxStatus)
+// locationBreadcrumb is the compact project / folder trail in the top bar.
+func locationBreadcrumb(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	trimmed := strings.TrimRight(cwd, "/")
+	base := path.Base(trimmed)
+	if base == "" || base == "." {
+		base = cwd
+	}
+	parent := path.Base(path.Dir(trimmed))
+	if parent != "" && parent != "." && parent != "/" && parent != "~" && parent != base {
+		parent = trimWorktreeHash(parent)
+		if parent != "" && parent != "." {
+			return parent + " / " + base
 		}
+	}
+	return base
+}
+
+func joinLineSides(left, right []sweet.Span, width int) sweet.Line {
+	lw, rw := spansWidth(left), spansWidth(right)
+	if rw > 0 && lw+rw+2 > width {
+		right, rw = nil, 0
+	}
+	if lw > width {
+		left = clipLine(sweet.Line(left), width)
+		lw = spansWidth(left)
+	}
+	line := append(sweet.Line{}, left...)
+	if rw > 0 {
+		if gap := width - lw - rw; gap > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat(" ", gap)})
+		}
+		line = append(line, right...)
+	}
+	return line
+}
+
+func (t *tui) topbarLine(contentW int) sweet.Line {
+	crumb := locationBreadcrumb(t.cwd)
+	left := []sweet.Span{{Text: "sweet", Style: "1"}}
+	if crumb != "" {
+		left = append(left, sweet.Span{Text: " / ", Style: "2"}, sweet.Span{Text: crumb, Style: "2"})
 	}
 	var right []sweet.Span
-	if t.cwd != "" {
-		text := t.cwd
-		if t.branch != "" {
-			text += " (" + t.branch + ")"
-		}
-		right = append(right, sweet.Span{Text: text, Style: "2"})
+	if t.branch != "" {
+		right = append(right, sweet.Span{Text: t.branch, Style: "2"})
 	}
-	rightW := spansWidth(right)
-	if rightW > inner-8 {
-		right = nil
-		rightW = 0
+	return joinLineSides(left, right, contentW)
+}
+
+// footerStatusSpans styles the phase word quietly and the running tool with
+// the terminal theme's accent color, keeping the elapsed time dim.
+func footerStatusSpans(status string) []sweet.Span {
+	if status == "" {
+		return nil
 	}
-	statusW := 0
+	main, rest := status, ""
+	if i := strings.Index(status, " · "); i >= 0 {
+		main, rest = status[:i], status[i+len(" · "):]
+	}
+	var spans []sweet.Span
+	switch {
+	case strings.HasPrefix(main, "Running "):
+		spans = append(spans,
+			sweet.Span{Text: "Running "},
+			sweet.Span{Text: main[len("Running "):], Style: "32"},
+		)
+	case strings.HasPrefix(main, "Subagent ") || strings.HasPrefix(main, "Subagents "):
+		spans = append(spans, sweet.Span{Text: main, Style: "32"})
+	default:
+		spans = append(spans, sweet.Span{Text: main})
+	}
+	if rest != "" {
+		spans = append(spans, sweet.Span{Text: " · " + rest, Style: "2"})
+	}
+	return spans
+}
+
+// footerLine draws the composer footer: phase and total elapsed on the left,
+// last folder, token count and model on the right. It returns the column
+// offset and width of the model inside the content line so clicks can open the
+// model picker.
+func (t *tui) footerLine(contentW int) (sweet.Line, int, int) {
+	status := t.status()
+	var left []sweet.Span
 	if status != "" {
-		statusW = 2 + sweet.DisplayWidth(status) // "~ " + status
+		left = footerStatusSpans(status)
 	}
-	// Inside the corners: a leading dash, then the status label with a space
-	// around it and a dash after it, the folder label the same way, and the
-	// rest as dashes. Drop the right label first if both together would
-	// overflow the border.
-	if rightW > 0 && 1+statusW+3+rightW+2 > inner {
-		right = nil
-		rightW = 0
+	leftW := spansWidth(left)
+	if leftW > 0 && leftW > contentW-6 {
+		left = clipLine(sweet.Line(left), max(contentW-6, 1))
+		leftW = spansWidth(left)
 	}
-	used := 1
-	if statusW > 0 {
-		used += statusW + 3 // " ~ status ─"
+	prefixW := 1
+	if leftW > 0 {
+		prefixW = 2 + leftW + 1 // "─ " + status + " "
 	}
-	if rightW > 0 {
-		used += rightW + 2 // " folder "
+	loc := shortLocation(t.cwd, "", locationMaxWidth)
+	toks := ""
+	if t.tokens > 0 {
+		toks = formatTokens(t.tokens)
 	}
-	dashes := inner - used
-	if dashes < 0 {
-		dashes = 0
+	model := t.model
+	if t.fusion {
+		model += " · Fusion"
 	}
-	row := top + 1 + len(attachments) + len(inputLines)
-	buf.WriteString("\x1b[" + strconv.Itoa(row) + ";1H\x1b[0m\x1b[K\x1b[2m╰─")
-	if statusW > 0 {
-		buf.WriteString("\x1b[0m \x1b[36m~ " + status + "\x1b[0m\x1b[2m ─")
+	type rightCandidate struct {
+		spans      []sweet.Span
+		modelStart int
+		modelW     int
 	}
-	buf.WriteString(strings.Repeat("─", dashes))
-	if rightW > 0 {
-		buf.WriteString("\x1b[0m ")
-		for _, s := range right {
-			buf.WriteString("\x1b[" + s.Style + "m" + s.Text + "\x1b[0m")
+	build := func(locPart, tokPart string, withModel bool) rightCandidate {
+		var spans []sweet.Span
+		add := func(text, style string) {
+			if text == "" {
+				return
+			}
+			if len(spans) > 0 {
+				spans = append(spans, sweet.Span{Text: " · ", Style: "2"})
+			}
+			spans = append(spans, sweet.Span{Text: text, Style: style})
 		}
-		buf.WriteString("\x1b[0m ")
+		add(locPart, "2")
+		add(tokPart, "2")
+		modelStart := -1
+		if withModel && model != "" {
+			if len(spans) > 0 {
+				spans = append(spans, sweet.Span{Text: " · ", Style: "2"})
+			}
+			modelStart = spansWidth(spans)
+			spans = append(spans, sweet.Span{Text: model})
+		}
+		return rightCandidate{spans: spans, modelStart: modelStart, modelW: sweet.DisplayWidth(model)}
 	}
-	buf.WriteString("\x1b[2m╯\x1b[0m")
+	var cands []rightCandidate
+	if model != "" {
+		cands = append(cands, build(loc, toks, true))
+		if loc != "" {
+			cands = append(cands, build(loc, "", true))
+		}
+		cands = append(cands, build("", "", true))
+	} else {
+		cands = append(cands, build(loc, toks, false))
+		if loc != "" {
+			cands = append(cands, build(loc, "", false))
+		}
+		cands = append(cands, build("", toks, false))
+	}
+	var chosen rightCandidate
+	for _, c := range cands {
+		rw := spansWidth(c.spans)
+		if rw == 0 {
+			continue
+		}
+		if prefixW+2+rw+2 > contentW {
+			continue
+		}
+		chosen = c
+		break
+	}
+	if len(chosen.spans) == 0 && model != "" {
+		if avail := contentW - prefixW - 4; avail > 0 {
+			m := model
+			if sweet.DisplayWidth(m) > avail {
+				m = truncateDisplay(m, avail)
+			}
+			if m != "" && prefixW+2+sweet.DisplayWidth(m)+2 <= contentW {
+				chosen = rightCandidate{spans: []sweet.Span{{Text: m}}, modelStart: 0, modelW: sweet.DisplayWidth(m)}
+			}
+		}
+	}
+	var line sweet.Line
+	if leftW > 0 {
+		line = append(line, sweet.Span{Text: "─ ", Style: "2"})
+		line = append(line, left...)
+		line = append(line, sweet.Span{Text: " ", Style: "2"})
+	} else {
+		line = append(line, sweet.Span{Text: "─", Style: "2"})
+	}
+	if len(chosen.spans) > 0 {
+		rw := spansWidth(chosen.spans)
+		dashes := contentW - prefixW - rw - 3
+		if dashes < 1 {
+			dashes = 1
+		}
+		line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+		line = append(line, sweet.Span{Text: " "})
+		base := spansWidth(line)
+		line = append(line, chosen.spans...)
+		line = append(line, sweet.Span{Text: " ─", Style: "2"})
+		if chosen.modelStart >= 0 && chosen.modelW > 0 {
+			return clipLine(line, contentW), base + chosen.modelStart, chosen.modelW
+		}
+	} else if dashes := contentW - prefixW; dashes > 0 {
+		line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+	}
+	return clipLine(line, contentW), -1, 0
+}
+
+const locationMaxWidth = 20
+
+// shortLocation formats the checkout cwd and branch within maxWidth terminal
+// cells. It keeps the whole label when it fits, then prefers the last folder
+// name (with the branch only when both fit), and truncates as a last resort.
+func shortLocation(cwd, branch string, maxWidth int) string {
+	if cwd == "" {
+		return ""
+	}
+	full := cwd
+	if branch != "" {
+		full += " (" + branch + ")"
+	}
+	if sweet.DisplayWidth(full) <= maxWidth {
+		return full
+	}
+	base := path.Base(strings.TrimRight(cwd, "/"))
+	if base == "" || base == "." {
+		base = cwd
+	}
+	if branch != "" {
+		if withBranch := base + " (" + branch + ")"; sweet.DisplayWidth(withBranch) <= maxWidth {
+			return withBranch
+		}
+	}
+	return truncateDisplay(base, maxWidth)
 }
 
 func spansWidth(spans []sweet.Span) int {
@@ -2179,7 +2436,7 @@ func (t *tui) statsLines(w int) []sweet.Line {
 	if inner < 24 {
 		return nil
 	}
-	usable := inner - 4
+	usable := inner - 2
 	border := func(left, right string) sweet.Line {
 		return sweet.Line{{Text: left + strings.Repeat("─", inner) + right, Style: "2"}}
 	}
@@ -2241,7 +2498,7 @@ func (t *tui) pickerLines(w int) []sweet.Line {
 	if inner < 16 {
 		return nil
 	}
-	usable := inner - 4
+	usable := inner - 2
 	p := &t.picker
 	p.hitModels = map[int]int{}
 	p.hitEffort = 0
