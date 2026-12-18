@@ -241,6 +241,16 @@ type tui struct {
 	modelHit struct{ row, x1, x2 int }
 	picker   modelPicker
 
+	// Task checklist maintained by the model's checklist tool: the composer
+	// progress badge, its popup, and their mouse hit boxes.
+	checklist        []checklistItem
+	checklistOpen    bool
+	checklistScroll  int
+	checklistVisible int
+	checklistHit     struct{ row, x1, x2 int }
+	checklistTop     int
+	checklistBottom  int
+
 	pickerModelRows  map[int]int
 	pickerEffortRow  int
 	pickerEffortHits []effortHit
@@ -627,6 +637,10 @@ func (t *tui) onKey(k keyEvent) {
 		t.onPickerKey(k)
 		return
 	}
+	if t.checklistOpen && k.kind != keyMouse {
+		t.onChecklistKey(k)
+		return
+	}
 	if t.statsOpen && k.kind != keyMouse {
 		if k.kind == keyCtrlT || k.kind == keyEsc {
 			t.statsOpen = false
@@ -870,6 +884,7 @@ func (t *tui) fetchThinkingLevels() []string {
 
 // openPicker asks Pi for the models and effort levels it can switch to.
 func (t *tui) openPicker() {
+	t.checklistOpen = false
 	t.picker = modelPicker{open: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1031,6 +1046,23 @@ func (t *tui) onMouse(k keyEvent) {
 		}
 		return
 	}
+	if t.checklistOpen {
+		if k.release {
+			return
+		}
+		switch k.button {
+		case 64:
+			t.checklistScroll--
+		case 65:
+			t.checklistScroll++
+		case 0:
+			if k.y < t.checklistTop || k.y > t.checklistBottom {
+				t.checklistOpen = false
+			}
+		}
+		t.clampChecklistScroll()
+		return
+	}
 	if k.release {
 		t.finishSelection()
 		return
@@ -1087,6 +1119,10 @@ func (t *tui) clearCopiedNotice() {
 func (t *tui) clickAt(p cellPos) {
 	if t.modelHit.row == p.y && p.x >= t.modelHit.x1 && p.x <= t.modelHit.x2 {
 		t.openPicker()
+		return
+	}
+	if t.checklistHit.row == p.y && p.x >= t.checklistHit.x1 && p.x <= t.checklistHit.x2 {
+		t.toggleChecklist()
 		return
 	}
 	if t.toolRows[p.y] {
@@ -1480,6 +1516,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 		if ev.ToolCallID != "" {
 			t.toolStarts[ev.ToolCallID] = now
 		}
+		if ev.ToolName == "checklist" {
+			// The checklist is shown as the composer badge and popup, not as
+			// a transcript step.
+			return
+		}
 		call := toolCall{
 			name: ev.ToolName, args: briefArgs(ev.Args), toolID: ev.ToolCallID,
 			running: true, setup: ev.ToolName == "bash" && isSetupCommand(commandFromArgs(ev.Args)),
@@ -1504,6 +1545,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 		if ev.ParentToolCallID != "" {
 			t.finishNestedTool(ev)
 			return
+		}
+		if ev.ToolName == "checklist" && !ev.IsError {
+			if items, ok := parseChecklistPayload(ev.Result); ok {
+				t.applyChecklist(items)
+			}
 		}
 		now := t.clockNow()
 		var toolDuration time.Duration
@@ -2101,6 +2147,9 @@ func (t *tui) frame() string {
 	if t.statsOpen {
 		panel = t.statsLines(contentW)
 	}
+	if t.checklistOpen {
+		panel = t.checklistLines(contentW, boxTop-1)
+	}
 	panelH := len(panel)
 	panelTop := 0
 	transTop := 1
@@ -2166,13 +2215,18 @@ func (t *tui) frame() string {
 	}
 
 	t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = 0, 0, 0
+	t.checklistHit.row, t.checklistHit.x1, t.checklistHit.x2 = 0, 0, 0
 
 	t.pickerModelRows = map[int]int{}
 	t.pickerEffortRow = 0
 	t.pickerEffortHits = nil
 	t.pickerTop, t.pickerBottom = 0, 0
+	t.checklistTop, t.checklistBottom = 0, 0
 	if panelH > 0 {
 		t.pickerTop, t.pickerBottom = panelTop, panelTop+panelH-1
+		if t.checklistOpen {
+			t.checklistTop, t.checklistBottom = panelTop, panelTop+panelH-1
+		}
 		for rel, idx := range t.picker.hitModels {
 			t.pickerModelRows[panelTop+rel] = idx
 		}
@@ -2205,13 +2259,6 @@ func (t *tui) frame() string {
 		}
 	}
 
-	boxBorder := func(leftCorner, rightCorner string) sweet.Line {
-		n := contentW - 2
-		if n < 0 {
-			n = 0
-		}
-		return sweet.Line{{Text: leftCorner + strings.Repeat("─", n) + rightCorner, Style: "2"}}
-	}
 	boxRow := func(spans sweet.Line) sweet.Line {
 		used := spansWidth(spans)
 		pad := innerW - used
@@ -2233,7 +2280,13 @@ func (t *tui) frame() string {
 		t.modelHit.x1 = left + modelStart + 1
 		t.modelHit.x2 = t.modelHit.x1 + modelW - 1
 	}
-	put(h, boxBorder("╰", "╯"))
+	bottomLine, badgeStart, badgeW := t.composerBottomLine(contentW)
+	put(h, bottomLine)
+	if badgeStart >= 0 && badgeW > 0 {
+		t.checklistHit.row = h
+		t.checklistHit.x1 = left + badgeStart + 1
+		t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
+	}
 	for i, label := range attachments {
 		spans := sweet.Line{{Text: "  ", Style: "2"}, {Text: label, Style: "2"}}
 		put(attachTop+i, boxRow(spans))

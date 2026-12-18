@@ -16,6 +16,8 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 		Role       string          `json:"role"`
 		Content    json.RawMessage `json:"content"`
 		ToolCallID string          `json:"toolCallId"`
+		ToolName   string          `json:"toolName"`
+		Details    json.RawMessage `json:"details"`
 		IsError    bool            `json:"isError"`
 		Usage      *sweet.Usage    `json:"usage"`
 	}
@@ -48,6 +50,11 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 			case "image":
 				images++
 			case "toolCall":
+				if b.Name == "checklist" {
+					// The checklist is the composer badge and popup, not a
+					// transcript step; its result details rebuild the list.
+					continue
+				}
 				c := toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID, ops: opsFromToolArgs(b.Name, b.Arguments)}
 				if b.Name == "subagent" {
 					startSubagentCall(&c, b.Arguments)
@@ -104,6 +111,11 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 				t.tokens = m.Usage.TotalTokens
 			}
 		case "toolResult":
+			if m.ToolName == "checklist" && !m.IsError {
+				if items, ok := parseChecklistPayload(m.Details); ok {
+					t.applyChecklist(items)
+				}
+			}
 			if pos, ok := positions[m.ToolCallID]; ok && pos.item < len(t.items) && pos.tool < len(t.items[pos.item].tools) {
 				t.items[pos.item].tools[pos.tool].running = false
 				t.items[pos.item].tools[pos.tool].err = m.IsError

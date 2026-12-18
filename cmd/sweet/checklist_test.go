@@ -1,0 +1,266 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/justdoswift/sweet/sweet"
+)
+
+func checklistEventResult(t *testing.T, todos []checklistItem) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"content": []map[string]any{{"type": "text", "text": "Checklist updated."}},
+		"details": map[string]any{"todos": todos},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func allRows(rows map[int]string, height int) string {
+	var b strings.Builder
+	for i := 1; i <= height; i++ {
+		b.WriteString(rows[i])
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func checklistClick(t *tui, x, y int) {
+	t.onKey(keyEvent{kind: keyMouse, button: 0, x: x, y: y})
+	t.onKey(keyEvent{kind: keyMouse, button: 0, x: x, y: y, release: true})
+}
+
+func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
+	tui := &tui{width: 100, height: 24, model: "test-model"}
+	todos := []checklistItem{
+		{Text: "Read code", Status: "completed"},
+		{Text: "Implement feature", Status: "in_progress"},
+		{Text: "Run tests", Status: "pending"},
+	}
+	args, _ := json.Marshal(map[string]any{"todos": todos})
+	result := checklistEventResult(t, todos)
+
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: "c1", ToolName: "checklist", Args: args})
+	if len(tui.items) != 0 {
+		t.Fatalf("checklist start added transcript items: %+v", tui.items)
+	}
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "c1", ToolName: "checklist", Result: result})
+	if len(tui.items) != 0 {
+		t.Fatalf("checklist end added transcript items: %+v", tui.items)
+	}
+	if len(tui.checklist) != 3 {
+		t.Fatalf("checklist = %+v, want 3 items", tui.checklist)
+	}
+
+	rows := boxRows(tui.frame())
+	h := tui.height
+	if got := rows[h]; !strings.HasSuffix(got, "1/3 ─╯") {
+		t.Fatalf("composer bottom = %q, want right-aligned 1/3 badge", got)
+	}
+	hit := tui.checklistHit
+	if hit.row != h || hit.x2 <= hit.x1 || hit.x1 < 1 || hit.x2 > tui.width {
+		t.Fatalf("checklistHit = %+v, want a hit box on row %d", hit, h)
+	}
+	if got := cellsAt(rows[h], hit.x1, hit.x2); got != "1/3" {
+		t.Fatalf("hit cells = %q, want 1/3", got)
+	}
+
+	// Clicking the badge opens the popup above the composer with the full list.
+	checklistClick(tui, hit.x1, hit.row)
+	if !tui.checklistOpen {
+		t.Fatal("clicking the checklist badge did not open the popup")
+	}
+	rows = boxRows(tui.frame())
+	popup := allRows(rows, tui.height)
+	for _, want := range []string{"Checklist", "1/3", "Read code", "Implement feature", "Run tests", "✓", "▸", "○"} {
+		if !strings.Contains(popup, want) {
+			t.Errorf("checklist popup missing %q:\n%s", want, popup)
+		}
+	}
+	if tui.checklistTop < 1 || tui.checklistBottom >= h-1 {
+		t.Fatalf("popup bounds = %d..%d, want above the composer", tui.checklistTop, tui.checklistBottom)
+	}
+	for i, line := range tui.checklistLines(80, 20) {
+		if w := line.Width(); w != 80 {
+			t.Errorf("checklist line %d width = %d, want 80: %q", i, w, lineText(line))
+		}
+	}
+
+	// Typing while the popup is open must not leak into the input.
+	tui.onKey(keyEvent{kind: keyRune, r: 'x'})
+	if len(tui.input) != 0 || !tui.checklistOpen {
+		t.Fatalf("typing while popup open: input=%q open=%v", string(tui.input), tui.checklistOpen)
+	}
+	// A click inside the popup keeps it open; a click outside closes it.
+	checklistClick(tui, 10, tui.checklistTop+1)
+	if !tui.checklistOpen {
+		t.Fatal("clicking inside the popup closed it")
+	}
+	checklistClick(tui, 5, 1)
+	if tui.checklistOpen {
+		t.Fatal("clicking outside the popup did not close it")
+	}
+
+	// Reopen and dismiss with Escape and Enter.
+	hits := tui.checklistHit
+	checklistClick(tui, hits.x1, hits.row)
+	if !tui.checklistOpen {
+		t.Fatal("second badge click did not reopen the popup")
+	}
+	tui.onKey(keyEvent{kind: keyEsc})
+	if tui.checklistOpen {
+		t.Fatal("Escape did not close the checklist popup")
+	}
+	checklistClick(tui, hits.x1, hits.row)
+	if !tui.checklistOpen {
+		t.Fatal("third badge click did not reopen the popup")
+	}
+	tui.onKey(keyEvent{kind: keyEnter})
+	if tui.checklistOpen {
+		t.Fatal("Enter did not close the checklist popup")
+	}
+
+	// A live update while open replaces the list and keeps the popup open.
+	checklistClick(tui, hits.x1, hits.row)
+	allDone := []checklistItem{
+		{Text: "Read code", Status: "completed"},
+		{Text: "Implement feature", Status: "completed"},
+		{Text: "Run tests", Status: "completed"},
+	}
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "checklist", Result: checklistEventResult(t, allDone)})
+	rows = boxRows(tui.frame())
+	if !strings.HasSuffix(rows[h], "3/3 ─╯") {
+		t.Fatalf("composer bottom after completion = %q, want 3/3", rows[h])
+	}
+	popup = allRows(rows, h)
+	if !strings.Contains(popup, "3/3") || strings.Count(popup, "✓") < 3 {
+		t.Fatalf("completed popup missing checks:\n%s", popup)
+	}
+	if !tui.checklistOpen {
+		t.Fatal("a non-empty checklist update closed the open popup")
+	}
+
+	// A failed tool result must not wipe the visible checklist.
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "checklist", IsError: true, Result: json.RawMessage(`{"details":{"todos":[]}}`)})
+	if len(tui.checklist) != 3 || !tui.checklistOpen {
+		t.Fatalf("failed result changed checklist: %d items, open=%v", len(tui.checklist), tui.checklistOpen)
+	}
+
+	// An empty successful snapshot clears both the list and the badge.
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "checklist", Result: json.RawMessage(`{"details":{"todos":[]}}`)})
+	if len(tui.checklist) != 0 || tui.checklistOpen {
+		t.Fatalf("cleared checklist = %+v, open=%v", tui.checklist, tui.checklistOpen)
+	}
+	rows = boxRows(tui.frame())
+	if strings.Contains(rows[h], "/") || tui.checklistHit.row != 0 {
+		t.Fatalf("cleared badge still visible: row=%q hit=%+v", rows[h], tui.checklistHit)
+	}
+}
+
+func TestChecklistPopupScrollsLongList(t *testing.T) {
+	var todos []checklistItem
+	for i := 1; i <= 10; i++ {
+		todos = append(todos, checklistItem{Text: "Item " + string(rune('0'+i/10)) + string(rune('0'+i%10)), Status: "pending"})
+	}
+	todos[0].Status = "completed"
+	tui := &tui{width: 80, height: 14, model: "m", checklist: todos}
+	tui.toggleChecklist()
+	if !tui.checklistOpen {
+		t.Fatal("toggleChecklist did not open")
+	}
+	rows := boxRows(tui.frame())
+	text := allRows(rows, tui.height)
+	if !strings.Contains(text, "1-7 of 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 08") {
+		t.Fatalf("first popup window wrong:\n%s", text)
+	}
+	tui.onKey(keyEvent{kind: keyDown})
+	rows = boxRows(tui.frame())
+	text = allRows(rows, tui.height)
+	if tui.checklistScroll != 1 || !strings.Contains(text, "2-8 of 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 08") {
+		t.Fatalf("scroll down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
+	}
+	tui.onKey(keyEvent{kind: keyPgDn})
+	rows = boxRows(tui.frame())
+	text = allRows(rows, tui.height)
+	if tui.checklistScroll != 3 || !strings.Contains(text, "4-10 of 10") || strings.Contains(text, "Item 03") || !strings.Contains(text, "Item 10") {
+		t.Fatalf("page down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
+	}
+	tui.onKey(keyEvent{kind: keyDown})
+	if tui.checklistScroll != 3 {
+		t.Fatalf("scroll went past the end: %d", tui.checklistScroll)
+	}
+	// Wheel up moves toward the top of the list.
+	tui.onMouse(keyEvent{kind: keyMouse, button: 64})
+	if tui.checklistScroll != 2 {
+		t.Fatalf("wheel up scroll = %d, want 2", tui.checklistScroll)
+	}
+	tui.onKey(keyEvent{kind: keyUp})
+	if tui.checklistScroll != 1 {
+		t.Fatalf("arrow up scroll = %d, want 1", tui.checklistScroll)
+	}
+}
+
+func TestChecklistRestoresFromHistory(t *testing.T) {
+	args := json.RawMessage(`{"todos":[{"text":"Design","status":"completed"},{"text":"Build","status":"in_progress"},{"text":"Verify","status":"pending"}]}`)
+	assistant, _ := json.Marshal(map[string]any{
+		"role": "assistant",
+		"content": []map[string]any{{
+			"type": "toolCall", "id": "call-1", "name": "checklist", "arguments": args,
+		}},
+	})
+	toolResult, _ := json.Marshal(map[string]any{
+		"role":       "toolResult",
+		"toolCallId": "call-1",
+		"toolName":   "checklist",
+		"content":    []map[string]any{{"type": "text", "text": "Checklist 1/3 completed."}},
+		"details": map[string]any{"todos": []map[string]any{
+			{"text": "Design", "status": "completed"},
+			{"text": "Build", "status": "in_progress"},
+			{"text": "Verify", "status": "pending"},
+		}},
+		"isError": false,
+	})
+	tui := &tui{width: 100, height: 24, model: "m"}
+	tui.restoreHistory([]json.RawMessage{assistant, toolResult})
+	if len(tui.checklist) != 3 {
+		t.Fatalf("restored checklist = %+v, want 3 items", tui.checklist)
+	}
+	if len(tui.items) != 0 {
+		t.Fatalf("restored checklist leaked into transcript: %+v", tui.items)
+	}
+	rows := boxRows(tui.frame())
+	if !strings.HasSuffix(rows[tui.height], "1/3 ─╯") {
+		t.Fatalf("restored badge missing: %q", rows[tui.height])
+	}
+	tui.toggleChecklist()
+	popup := allRows(boxRows(tui.frame()), tui.height)
+	for _, want := range []string{"Design", "Build", "Verify"} {
+		if !strings.Contains(popup, want) {
+			t.Errorf("restored popup missing %q:\n%s", want, popup)
+		}
+	}
+}
+
+func TestChecklistPayloadShapes(t *testing.T) {
+	for _, raw := range []string{
+		`{"todos":[{"text":" A ","status":"completed"}]}`,
+		`{"details":{"todos":[{"text":" A ","status":"completed"}]}}`,
+	} {
+		items, ok := parseChecklistPayload(json.RawMessage(raw))
+		if !ok || len(items) != 1 || items[0].Text != "A" || items[0].Status != "completed" {
+			t.Fatalf("parseChecklistPayload(%s) = %+v, %v", raw, items, ok)
+		}
+	}
+	if items, ok := parseChecklistPayload(json.RawMessage(`{"todos":[]}`)); !ok || len(items) != 0 {
+		t.Fatalf("empty todos = %+v, %v; want an explicit clear", items, ok)
+	}
+	for _, raw := range []string{`{"details":{}}`, `{"error":"x"}`, `not json`, ``} {
+		if items, ok := parseChecklistPayload(json.RawMessage(raw)); ok {
+			t.Fatalf("parseChecklistPayload(%s) = %+v; want no checklist", raw, items)
+		}
+	}
+}
