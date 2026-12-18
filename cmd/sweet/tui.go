@@ -1179,13 +1179,15 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.thinkingTokens = 0
 		}
 		t.thinkText = ""
-		if text != "" {
+		if strings.TrimSpace(text) != "" {
 			if idx := t.streamingAssistant(); idx >= 0 {
 				t.items[idx].text = text
 			} else {
 				t.items = append(t.items, item{kind: itemAssistant, text: text})
 			}
 		} else if idx := t.streamingAssistant(); idx >= 0 && strings.TrimSpace(t.items[idx].text) == "" {
+			// Whitespace-only text before a tool call is not an answer; drop
+			// it so it does not leave an empty gap or split tool groups.
 			t.removeItem(idx)
 		}
 		t.streamIdx, t.thinkIdx = -1, -1
@@ -1540,13 +1542,17 @@ func (t *tui) draw() {
 	var lines []sweet.Line
 	var toolLines []int
 	for i := range t.items {
-		if i > 0 {
+		rendered := t.items[i].render(w, t.expandTools)
+		if len(rendered) == 0 {
+			continue
+		}
+		if len(lines) > 0 {
 			lines = append(lines, sweet.Line{})
 		}
 		if t.items[i].kind == itemToolGroup {
 			toolLines = append(toolLines, len(lines))
 		}
-		lines = append(lines, t.items[i].render(w, t.expandTools)...)
+		lines = append(lines, rendered...)
 	}
 
 	total := len(lines)

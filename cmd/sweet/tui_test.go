@@ -603,3 +603,24 @@ func TestWithoutGexiEventsEnv(t *testing.T) {
 		t.Fatalf("env = %v, want %v", out, want)
 	}
 }
+
+func TestWhitespaceTextDoesNotSplitToolGroups(t *testing.T) {
+	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, toolStarts: map[string]time.Time{}}
+	msg := []byte(`{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"\n\n"},{"type":"thinking","thinking":"x"}],"usage":{"totalTokens":1}}`)
+	tui.onEvent(sweet.Record{Type: "message_end", Message: msg})
+	if len(tui.items) != 0 {
+		t.Fatalf("whitespace text became a transcript item: %+v", tui.items)
+	}
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1"})
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
+	tui.onEvent(sweet.Record{Type: "message_end", Message: msg})
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t2"})
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t2"})
+	if len(tui.items) != 1 || tui.items[0].kind != itemToolGroup || len(tui.items[0].tools) != 2 {
+		t.Fatalf("tool groups not merged across whitespace text: %+v", tui.items)
+	}
+	lines := tui.items[0].render(80, false)
+	if len(lines) != 1 || lineText(lines[0]) != "✓ Ran 2 commands ▸" {
+		t.Errorf("group summary = %+v", lines)
+	}
+}
