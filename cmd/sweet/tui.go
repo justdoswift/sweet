@@ -218,6 +218,8 @@ type tui struct {
 	tokens         int
 	thinkingTokens int    // current assistant step's thinking token count
 	thinkText      string // streamed thinking text, only used to estimate tokens
+	thinkCJK       int    // incremental estimator: CJK runes seen in thinkText
+	thinkOther     int    // incremental estimator: other runes seen in thinkText
 	cwd            string
 	branch         string
 	scroll         int
@@ -1144,6 +1146,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.streamIdx, t.thinkIdx = -1, -1
 			t.thinkText = ""
 			t.thinkingTokens = 0
+			t.thinkCJK, t.thinkOther = 0, 0
 			t.streaming = false
 			if t.busy && t.requestStarted.IsZero() {
 				t.requestStarted = t.clockNow()
@@ -1151,15 +1154,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 			}
 		}
 	case "message_update":
-		if ev.Usage != nil {
-			if ev.Usage.TotalTokens > 0 {
-				t.tokens = ev.Usage.TotalTokens
-			}
-			if ev.Usage.Reasoning != nil && *ev.Usage.Reasoning > 0 {
-				t.thinkingTokens = *ev.Usage.Reasoning
-			}
+		if ev.Usage != nil && ev.Usage.TotalTokens > 0 {
+			t.tokens = ev.Usage.TotalTokens
 		}
-		if a := ev.AssistantMessageEvent; a != nil {
+		a := ev.AssistantMessageEvent
+		if a != nil {
 			if !t.requestStarted.IsZero() && t.firstTokenAt.IsZero() &&
 				(a.Type == "thinking_start" || a.Type == "thinking_delta" || a.Type == "text_delta" || a.Type == "toolcall_start" || a.Type == "toolcall_delta") {
 				t.firstTokenAt = t.clockNow()
@@ -1169,6 +1168,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 				t.thinkIdx = -1
 				t.thinkText = ""
 				t.thinkingTokens = 0
+				t.thinkCJK, t.thinkOther = 0, 0
 				t.streaming = false
 			case "thinking_delta":
 				if a.Delta != "" {
@@ -1178,9 +1178,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			case "thinking_end":
 				if a.Content != "" {
 					t.thinkText = a.Content
-					if t.thinkingTokens == 0 {
-						t.thinkingTokens = estimateTokens(a.Content)
-					}
+					t.recountThinking(a.Content)
 				}
 			case "text_delta":
 				if a.Delta != "" {
@@ -1188,6 +1186,13 @@ func (t *tui) onEvent(ev sweet.Record) {
 					t.appendDelta(a.Delta)
 				}
 			}
+		}
+		// Streaming deltas carry zeroed usage. Only calibrate to a positive
+		// provider reasoning count once the delta stream has stopped, so the
+		// live estimate never jumps or disappears mid-thought.
+		if ev.Usage != nil && ev.Usage.Reasoning != nil && *ev.Usage.Reasoning > 0 &&
+			(a == nil || a.Type != "thinking_delta") {
+			t.thinkingTokens = *ev.Usage.Reasoning
 		}
 	case "message_end":
 		var msg struct {
@@ -1222,23 +1227,26 @@ func (t *tui) onEvent(ev sweet.Record) {
 		if strings.TrimSpace(text) != "" {
 			t.lastAnswer = text
 		}
-		if strings.TrimSpace(think) != "" {
-			// Thinking stays out of the transcript; the input box shows its
-			// token count next to the Thinking timer, as Amp does. Prefer the
-			// provider's reasoning breakdown and fall back to an estimate
-			// when the gateway omits it.
-			thinkTokens := 0
-			if msg.Usage != nil && msg.Usage.Reasoning != nil {
-				thinkTokens = *msg.Usage.Reasoning
+		// Thinking stays out of the transcript; the input box shows its token
+		// count next to the Thinking timer, as Amp does. Prefer the provider's
+		// reasoning breakdown, then the streamed estimate, and only clear the
+		// count when this step really had no thinking.
+		reasoning := 0
+		if msg.Usage != nil && msg.Usage.Reasoning != nil {
+			reasoning = *msg.Usage.Reasoning
+		}
+		switch {
+		case strings.TrimSpace(think) != "":
+			if reasoning > 0 {
+				t.thinkingTokens = reasoning
+			} else {
+				t.thinkingTokens = estimateTokens(think)
 			}
-			if thinkTokens <= 0 {
-				thinkTokens = estimateTokens(think)
-			}
-			t.thinkingTokens = thinkTokens
-		} else {
-			t.thinkingTokens = 0
+		case reasoning > 0:
+			t.thinkingTokens = reasoning
 		}
 		t.thinkText = ""
+		t.thinkCJK, t.thinkOther = 0, 0
 		if strings.TrimSpace(text) != "" {
 			if idx := t.streamingAssistant(); idx >= 0 {
 				t.items[idx].text = text
@@ -1500,10 +1508,35 @@ func (t *tui) streamingAssistant() int {
 }
 
 func (t *tui) appendThinking(delta string) {
-	t.thinkText += delta
-	if t.thinkingTokens == 0 {
-		t.thinkingTokens = estimateTokens(t.thinkText)
+	if delta == "" {
+		return
 	}
+	t.thinkText += delta
+	// Update the estimate on every delta so the live count grows with the
+	// thought instead of freezing at the first token until final usage lands.
+	for _, r := range delta {
+		if r >= 0x2E80 {
+			t.thinkCJK++
+		} else {
+			t.thinkOther++
+		}
+	}
+	t.thinkingTokens = t.thinkCJK + (t.thinkOther+3)/4
+}
+
+// recountThinking replaces the running estimate after the whole thinking
+// block arrives, keeping it consistent with estimateTokens.
+func (t *tui) recountThinking(text string) {
+	cjk, other := 0, 0
+	for _, r := range text {
+		if r >= 0x2E80 {
+			cjk++
+		} else {
+			other++
+		}
+	}
+	t.thinkCJK, t.thinkOther = cjk, other
+	t.thinkingTokens = cjk + (other+3)/4
 }
 
 // removeItem drops one item and keeps the streaming indices pointing at the
@@ -1660,6 +1693,7 @@ func (t *tui) status() string {
 	} else if t.streaming {
 		status = "Streaming"
 	}
+	showThinkingTokens := status == "Thinking" || status == "Streaming"
 	if !t.thinkStarted.IsZero() {
 		d := t.clockNow().Sub(t.thinkStarted)
 		if d < 0 {
@@ -1672,10 +1706,8 @@ func (t *tui) status() string {
 			status += fmt.Sprintf(" · %dm%02ds", secs/60, secs%60)
 		}
 	}
-	if status == "Thinking" || strings.HasPrefix(status, "Thinking ") {
-		if t.thinkingTokens > 0 {
-			status += " · " + formatCount(t.thinkingTokens) + " tokens"
-		}
+	if showThinkingTokens && t.thinkingTokens > 0 {
+		status += " · " + formatCount(t.thinkingTokens) + " tokens"
 	}
 	return status
 }
@@ -1730,7 +1762,7 @@ func (t *tui) runningToolStatus() string {
 func (it *item) render(width int, expandTools bool) []sweet.Line {
 	switch it.kind {
 	case itemUser:
-		return sweet.WrapText(it.text, []sweet.Span{{Text: "› ", Style: "1"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "")
+		return sweet.WrapText(it.text, []sweet.Span{{Text: "› ", Style: "1;36"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "")
 	case itemAssistant:
 		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
 			it.lines = sweet.RenderMarkdown(it.text, width)
@@ -1758,7 +1790,7 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		}
 		marker, markerStyle := "✓", "32"
 		if running > 0 {
-			marker, markerStyle = "●", "2"
+			marker, markerStyle = "●", "36"
 		} else if failed > 0 {
 			marker, markerStyle = "✗", "31"
 		}
@@ -1845,7 +1877,13 @@ func (t *tui) frame() string {
 		return ""
 	}
 	left, contentW := contentGeometry(w)
-	inputW := contentW - 2
+	// The composer is one framed field: a border on each side, one cell of
+	// padding, then the prompt and the wrapped input.
+	innerW := contentW - 4
+	if innerW < 1 {
+		innerW = 1
+	}
+	inputW := innerW - 2
 	if inputW < 1 {
 		inputW = 1
 	}
@@ -1854,23 +1892,23 @@ func (t *tui) frame() string {
 		inputLines = inputLines[len(inputLines)-6:]
 	}
 	attachments := t.attachmentLabels(inputW)
-	inputBottom := h
+	inputBottom := h - 1
 	inputTop := inputBottom - len(inputLines) + 1
 	attachTop := inputTop - len(attachments)
-	footerRow := attachTop - 1
+	boxTop := attachTop - 1
 	panel := t.pickerLines(contentW)
 	if t.statsOpen {
 		panel = t.statsLines(contentW)
 	}
 	panelH := len(panel)
 	panelTop := 0
-	transTop := 2
-	transBottom := footerRow - 1
+	transTop := 1
+	transBottom := boxTop - 1
 	if panelH > 0 {
-		panelBottom := footerRow - 1
+		panelBottom := boxTop - 1
 		panelTop = panelBottom - panelH + 1
-		if panelTop < 2 {
-			panelTop = 2
+		if panelTop < transTop {
+			panelTop = transTop
 		}
 		transBottom = panelTop - 1
 	}
@@ -1927,7 +1965,6 @@ func (t *tui) frame() string {
 	}
 
 	t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = 0, 0, 0
-	put(1, t.topbarLine(contentW))
 
 	t.pickerModelRows = map[int]int{}
 	t.pickerEffortRow = 0
@@ -1967,37 +2004,50 @@ func (t *tui) frame() string {
 		}
 	}
 
+	boxBorder := func(leftCorner, rightCorner string) sweet.Line {
+		n := contentW - 2
+		if n < 0 {
+			n = 0
+		}
+		return sweet.Line{{Text: leftCorner + strings.Repeat("─", n) + rightCorner, Style: "2"}}
+	}
+	boxRow := func(spans sweet.Line) sweet.Line {
+		used := spansWidth(spans)
+		pad := innerW - used
+		if pad < 0 {
+			pad = 0
+		}
+		line := sweet.Line{{Text: "│", Style: "2"}, {Text: " "}}
+		line = append(line, spans...)
+		if pad > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat(" ", pad)})
+		}
+		line = append(line, sweet.Span{Text: " "}, sweet.Span{Text: "│", Style: "2"})
+		return line
+	}
+	topLine, modelStart, modelW := t.composerTopLine(contentW)
+	put(boxTop, topLine)
+	if modelStart >= 0 && modelW > 0 {
+		t.modelHit.row = boxTop
+		t.modelHit.x1 = left + modelStart + 1
+		t.modelHit.x2 = t.modelHit.x1 + modelW - 1
+	}
+	put(h, boxBorder("╰", "╯"))
 	for i, label := range attachments {
-		put(attachTop+i, sweet.Line{{Text: label, Style: "2"}})
+		spans := sweet.Line{{Text: "  ", Style: "2"}, {Text: label, Style: "2"}}
+		put(attachTop+i, boxRow(spans))
 	}
 	for i, line := range inputLines {
 		row := inputTop + i
 		var spans sweet.Line
 		if i == 0 {
-			spans = append(spans, sweet.Span{Text: "› ", Style: "1"})
+			spans = append(spans, sweet.Span{Text: "› ", Style: "1;36"})
 		} else {
 			spans = append(spans, sweet.Span{Text: "  "})
 		}
-		text := string(line)
-		spans = append(spans, sweet.Span{Text: text})
-		if i == 0 {
-			hint := "⏎ send"
-			if used := 2 + sweet.DisplayWidth(text); used+sweet.DisplayWidth(hint)+2 <= contentW {
-				spans = append(spans, sweet.Span{Text: strings.Repeat(" ", contentW-used-sweet.DisplayWidth(hint))}, sweet.Span{Text: hint, Style: "2"})
-			}
-		}
-		put(row, spans)
+		spans = append(spans, sweet.Span{Text: string(line)})
+		put(row, boxRow(spans))
 	}
-	footer, modelStart, modelW := t.footerLine(contentW)
-	if footerRow >= 1 && footerRow <= h {
-		put(footerRow, footer)
-		if modelStart >= 0 && modelW > 0 {
-			t.modelHit.row = footerRow
-			t.modelHit.x1 = left + modelStart + 1
-			t.modelHit.x2 = t.modelHit.x1 + modelW - 1
-		}
-	}
-
 	var buf strings.Builder
 	// Hide the cursor and use synchronized output for the whole frame: rapid
 	// wheel redraws then show no wandering cursor or half-painted screen.
@@ -2011,7 +2061,7 @@ func (t *tui) frame() string {
 	}
 	curRow, curCol := inputCursor(inputLines, t.cursor)
 	cursorRow := inputTop + curRow
-	cursorCol := left + 3 + curCol
+	cursorCol := left + 5 + curCol
 	if cursorRow < 1 {
 		cursorRow = 1
 	}
@@ -2181,11 +2231,11 @@ func footerStatusSpans(status string) []sweet.Span {
 	return spans
 }
 
-// footerLine draws the composer footer: phase and total elapsed on the left,
-// last folder, token count and model on the right. It returns the column
-// offset and width of the model inside the content line so clicks can open the
-// model picker.
-func (t *tui) footerLine(contentW int) (sweet.Line, int, int) {
+// composerTopLine draws the composer's top border with the live phase and
+// elapsed time on the left, the model on the right, and dashes filling the
+// remaining rule. It returns the column offset and width of the model inside
+// the content line so clicks can open the model picker.
+func (t *tui) composerTopLine(contentW int) (sweet.Line, int, int) {
 	status := t.status()
 	var left []sweet.Span
 	if status != "" {
@@ -2196,109 +2246,46 @@ func (t *tui) footerLine(contentW int) (sweet.Line, int, int) {
 		left = clipLine(sweet.Line(left), max(contentW-6, 1))
 		leftW = spansWidth(left)
 	}
-	prefixW := 1
-	if leftW > 0 {
-		prefixW = 2 + leftW + 1 // "─ " + status + " "
-	}
-	loc := shortLocation(t.cwd, "", locationMaxWidth)
-	toks := ""
-	if t.tokens > 0 {
-		toks = formatTokens(t.tokens)
-	}
 	model := t.model
 	if t.fusion {
 		model += " · Fusion"
 	}
-	type rightCandidate struct {
-		spans      []sweet.Span
-		modelStart int
-		modelW     int
+	leftCost := 0
+	if leftW > 0 {
+		leftCost = leftW + 3 // "─ " + status + " "
 	}
-	build := func(locPart, tokPart string, withModel bool) rightCandidate {
-		var spans []sweet.Span
-		add := func(text, style string) {
-			if text == "" {
-				return
-			}
-			if len(spans) > 0 {
-				spans = append(spans, sweet.Span{Text: " · ", Style: "2"})
-			}
-			spans = append(spans, sweet.Span{Text: text, Style: style})
-		}
-		add(locPart, "2")
-		add(tokPart, "2")
-		modelStart := -1
-		if withModel && model != "" {
-			if len(spans) > 0 {
-				spans = append(spans, sweet.Span{Text: " · ", Style: "2"})
-			}
-			modelStart = spansWidth(spans)
-			spans = append(spans, sweet.Span{Text: model})
-		}
-		return rightCandidate{spans: spans, modelStart: modelStart, modelW: sweet.DisplayWidth(model)}
-	}
-	var cands []rightCandidate
 	if model != "" {
-		cands = append(cands, build(loc, toks, true))
-		if loc != "" {
-			cands = append(cands, build(loc, "", true))
-		}
-		cands = append(cands, build("", "", true))
-	} else {
-		cands = append(cands, build(loc, toks, false))
-		if loc != "" {
-			cands = append(cands, build(loc, "", false))
-		}
-		cands = append(cands, build("", toks, false))
-	}
-	var chosen rightCandidate
-	for _, c := range cands {
-		rw := spansWidth(c.spans)
-		if rw == 0 {
-			continue
-		}
-		if prefixW+2+rw+2 > contentW {
-			continue
-		}
-		chosen = c
-		break
-	}
-	if len(chosen.spans) == 0 && model != "" {
-		if avail := contentW - prefixW - 4; avail > 0 {
-			m := model
-			if sweet.DisplayWidth(m) > avail {
-				m = truncateDisplay(m, avail)
-			}
-			if m != "" && prefixW+2+sweet.DisplayWidth(m)+2 <= contentW {
-				chosen = rightCandidate{spans: []sweet.Span{{Text: m}}, modelStart: 0, modelW: sweet.DisplayWidth(m)}
-			}
+		avail := contentW - 6 - leftCost
+		if avail < 1 {
+			model = ""
+		} else if sweet.DisplayWidth(model) > avail {
+			model = truncateDisplay(model, avail)
 		}
 	}
-	var line sweet.Line
+	line := sweet.Line{{Text: "╭", Style: "2"}}
 	if leftW > 0 {
 		line = append(line, sweet.Span{Text: "─ ", Style: "2"})
 		line = append(line, left...)
 		line = append(line, sweet.Span{Text: " ", Style: "2"})
-	} else {
-		line = append(line, sweet.Span{Text: "─", Style: "2"})
 	}
-	if len(chosen.spans) > 0 {
-		rw := spansWidth(chosen.spans)
-		dashes := contentW - prefixW - rw - 3
-		if dashes < 1 {
-			dashes = 1
+	if model != "" {
+		rw := sweet.DisplayWidth(model)
+		fill := contentW - 5 - leftCost - rw
+		if fill < 1 {
+			fill = 1
 		}
-		line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+		line = append(line, sweet.Span{Text: strings.Repeat("─", fill), Style: "2"})
 		line = append(line, sweet.Span{Text: " "})
-		base := spansWidth(line)
-		line = append(line, chosen.spans...)
-		line = append(line, sweet.Span{Text: " ─", Style: "2"})
-		if chosen.modelStart >= 0 && chosen.modelW > 0 {
-			return clipLine(line, contentW), base + chosen.modelStart, chosen.modelW
-		}
-	} else if dashes := contentW - prefixW; dashes > 0 {
-		line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+		modelStart := spansWidth(line)
+		line = append(line, sweet.Span{Text: model})
+		line = append(line, sweet.Span{Text: " ─", Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
+		return clipLine(line, contentW), modelStart, rw
 	}
+	fill := contentW - 2 - leftCost
+	if fill < 1 {
+		fill = 1
+	}
+	line = append(line, sweet.Span{Text: strings.Repeat("─", fill), Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
 	return clipLine(line, contentW), -1, 0
 }
 

@@ -72,40 +72,77 @@ func TestFrameFitsWidthAcrossTerminalSizes(t *testing.T) {
 				}
 			}
 		}
-		top := strings.Join(rows[1], "")
-		if !strings.Contains(top, "sweet") {
-			t.Errorf("width %d: top bar missing brand: %q", c.w, top)
-		}
-		inputRow := strings.Join(rows[tui.height], "")
-		if !strings.Contains(inputRow, "› hello") {
+		inputRow := strings.Join(rows[tui.height-1], "")
+		if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "› hello") {
 			t.Errorf("width %d: input row = %q", c.w, inputRow)
 		}
-		footer := strings.Join(rows[tui.height-1], "")
-		if !strings.Contains(footer, "Running bash") {
-			t.Errorf("width %d: footer = %q", c.w, footer)
+		if bottom := strings.Join(rows[tui.height], ""); !strings.Contains(bottom, "╰") || !strings.Contains(bottom, "╯") {
+			t.Errorf("width %d: input bottom border = %q", c.w, bottom)
+		}
+		topBorder := strings.Join(rows[tui.height-2], "")
+		if !strings.Contains(topBorder, "╭") || !strings.Contains(topBorder, "╮") || !strings.Contains(topBorder, "Running bash") {
+			t.Errorf("width %d: composer top border = %q", c.w, topBorder)
 		}
 	}
 }
 
-// TestFooterShowsLastFolderNotLongPath: the footer keeps the checkout label
-// within 20 cells and shows only the last folder for a long path.
-func TestFooterShowsLastFolderNotLongPath(t *testing.T) {
+// TestFrameHasNoHeaderAndFramedComposer checks the current TUI layout: the
+// top header is gone, the composer is enclosed in a border, and the send hint
+// is no longer drawn on its right.
+func TestFrameHasNoHeaderAndFramedComposer(t *testing.T) {
+	tui := &tui{width: 80, height: 20, model: "DeepSeek V4.1 Flash", tokens: 1234, cwd: "~/src/gexi", branch: "main", input: []rune("hello"), cursor: 5}
+	frame := tui.frame()
+	rows := frameSegments(frame)
+	if head := strings.Join(rows[1], ""); strings.Contains(head, "sweet / ") || strings.Contains(head, "gexi") {
+		t.Errorf("header should be gone from the first row: %q", head)
+	}
+	topBorder := strings.Join(rows[tui.height-2], "")
+	if !strings.Contains(topBorder, "╭") || !strings.Contains(topBorder, "╮") || !strings.Contains(topBorder, "DeepSeek V4.1 Flash") {
+		t.Errorf("composer top border = %q, want framed model", topBorder)
+	}
+	inputRow := strings.Join(rows[tui.height-1], "")
+	if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "› hello") || !strings.HasSuffix(inputRow, "│") {
+		t.Errorf("input row = %q", inputRow)
+	}
+	bottom := strings.Join(rows[tui.height], "")
+	if !strings.Contains(bottom, "╰") || !strings.Contains(bottom, "╯") {
+		t.Errorf("input bottom border = %q", bottom)
+	}
+	plain := stripANSI(frame)
+	if strings.Contains(plain, "send") || strings.Contains(plain, "⏎") {
+		t.Errorf("send hint should be removed from the frame: %q", plain)
+	}
+	for _, unwanted := range []string{"~/src/gexi", "1,234", "tok"} {
+		if strings.Contains(topBorder, unwanted) {
+			t.Errorf("composer top border should not show %q: %q", unwanted, topBorder)
+		}
+	}
+}
+
+// TestComposerTopOmitsLocationAndTokens: the composer top border keeps only
+// the status and model; the working folder and token count are not drawn there.
+func TestComposerTopOmitsLocationAndTokens(t *testing.T) {
 	tui := &tui{
-		width: 80, height: 20, model: "deepseek v4.1 flash",
+		width: 80, height: 20, model: "deepseek v4.1 flash", tokens: 26090000,
 		cwd:    "/Users/gepeng/Library/Application Support/Gexi/worktrees/novelmaker-7203afad/omnislash",
 		branch: "omnislash", busy: true,
 		input: []rune("hello"),
 		items: []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true, ops: []toolOp{{name: "bash"}}}}}},
 	}
-	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
-	if got := sweet.DisplayWidth(footer); got > 80 {
-		t.Errorf("footer width = %d, want <= 80: %q", got, footer)
+	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
+	if got := sweet.DisplayWidth(topBorder); got > 80 {
+		t.Errorf("composer top border width = %d, want <= 80: %q", got, topBorder)
 	}
-	if !strings.Contains(footer, "Running") || !strings.Contains(footer, "bash") {
-		t.Errorf("footer lost the status: %q", footer)
+	if !strings.Contains(topBorder, "Running") || !strings.Contains(topBorder, "bash") {
+		t.Errorf("composer top border lost the status: %q", topBorder)
 	}
-	if !strings.Contains(footer, "omnislash") || strings.Contains(footer, "Library/Application Support") {
-		t.Errorf("footer should show only the last folder, got: %q", footer)
+	if !strings.Contains(topBorder, "deepseek v4.1 flash") {
+		t.Errorf("composer top border lost the model: %q", topBorder)
+	}
+	for _, unwanted := range []string{"omnislash", "Library/Application Support", "26.09M", "tok"} {
+		if strings.Contains(topBorder, unwanted) {
+			t.Errorf("composer top border should not show %q: %q", unwanted, topBorder)
+		}
 	}
 }
 
@@ -270,18 +307,19 @@ func TestFrameStaysInsideTerminalWhileScrolling(t *testing.T) {
 				}
 			}
 		}
-		footerRow := tui.height - 1
-		topbar := strings.Join(rows[1], "")
-		if !strings.Contains(topbar, "sweet") || !strings.Contains(topbar, "omnislash") {
-			t.Errorf("scroll %d: top bar missing: %q", scroll, topbar)
+		if head := strings.Join(rows[1], ""); strings.Contains(head, "sweet / ") {
+			t.Errorf("scroll %d: header should be gone: %q", scroll, head)
 		}
-		footer := strings.Join(rows[footerRow], "")
-		if !strings.Contains(footer, "Running") || !strings.Contains(footer, "bash") || !strings.Contains(footer, "─") {
-			t.Errorf("scroll %d: footer hairline row missing: %q", scroll, footer)
+		topBorder := strings.Join(rows[tui.height-2], "")
+		if !strings.Contains(topBorder, "╭") || !strings.Contains(topBorder, "╮") || !strings.Contains(topBorder, "Running") || !strings.Contains(topBorder, "bash") {
+			t.Errorf("scroll %d: composer top border missing status: %q", scroll, topBorder)
 		}
-		inputRow := strings.Join(rows[tui.height], "")
-		if !strings.Contains(inputRow, "›") || !strings.Contains(inputRow, "请继续检查") {
+		inputRow := strings.Join(rows[tui.height-1], "")
+		if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "›") || !strings.Contains(inputRow, "请继续检查") {
 			t.Errorf("scroll %d: input row missing or moved: %q", scroll, inputRow)
+		}
+		if bottom := strings.Join(rows[tui.height], ""); !strings.Contains(bottom, "╰") {
+			t.Errorf("scroll %d: input bottom border missing: %q", scroll, bottom)
 		}
 	}
 }
@@ -445,7 +483,7 @@ func TestFrameRecordsModelHit(t *testing.T) {
 	tui := &tui{width: 80, height: 20, model: "GPT-6.3 Astra", tokens: 16600, cwd: "~/src/gexi", branch: "main"}
 	rows := frameSegments(tui.frame())
 	hit := tui.modelHit
-	if hit.row != tui.height-1 || hit.x2 <= hit.x1 || hit.x2 > 80 {
+	if hit.row != tui.height-2 || hit.x2 <= hit.x1 || hit.x2 > 80 {
 		t.Fatalf("modelHit = %+v", hit)
 	}
 	row := strings.Join(rows[hit.row], "")
@@ -598,9 +636,9 @@ func TestThinkingStatusShowsElapsedTime(t *testing.T) {
 		t.Fatalf("status at start = %q", got)
 	}
 	tui.height = 20
-	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
-	if !strings.Contains(footer, "Thinking · 0s") {
-		t.Errorf("footer = %q, want Thinking timer", footer)
+	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
+	if !strings.Contains(topBorder, "Thinking · 0s") {
+		t.Errorf("composer top border = %q, want Thinking timer", topBorder)
 	}
 	now = base.Add(3 * time.Second)
 	if got := tui.status(); got != "Thinking · 3s" {
@@ -654,11 +692,11 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 		t.Fatalf("status during setup = %q", got)
 	}
 	tui.height = 20
-	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
-	if !strings.Contains(footer, "Running bash (setup) · 2s") {
-		t.Errorf("footer = %q, want setup phase and elapsed time", footer)
-	} else if w := sweet.DisplayWidth(footer); w > 80 {
-		t.Errorf("footer width = %d, want <= 80: %q", w, footer)
+	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
+	if !strings.Contains(topBorder, "Running bash (setup) · 2s") {
+		t.Errorf("composer top border = %q, want setup phase and elapsed time", topBorder)
+	} else if w := sweet.DisplayWidth(topBorder); w > 80 {
+		t.Errorf("composer top border width = %d, want <= 80: %q", w, topBorder)
 	}
 	now = base.Add(5 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c2/1", ParentToolCallID: "c2", DurationMs: 3000})
@@ -686,6 +724,57 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 		if !strings.Contains(panel.String(), want) {
 			t.Errorf("stats panel missing %q in:\n%s", want, panel.String())
 		}
+	}
+}
+
+// TestThinkingTokenEstimateGrowsSmoothly: streaming deltas carry zeroed
+// usage, so the live estimate must grow with each delta instead of staying at
+// one token until the provider's final reasoning count arrives. The count must
+// also survive the transition to Streaming and a message_end with no thinking
+// block, then reset for the next assistant step.
+func TestThinkingTokenEstimateGrowsSmoothly(t *testing.T) {
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return base }}
+	tui.onEvent(sweet.Record{Type: "message_start", Message: []byte(`{"role":"assistant"}`)})
+	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_start"}})
+	last := 0
+	for i := 0; i < 12; i++ {
+		tui.onEvent(sweet.Record{
+			Type:                  "message_update",
+			Usage:                 &sweet.Usage{},
+			AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "thinking words "},
+		})
+		if tui.thinkingTokens < last {
+			t.Fatalf("thinking tokens went backwards: %d -> %d", last, tui.thinkingTokens)
+		}
+		last = tui.thinkingTokens
+	}
+	if last <= 10 {
+		t.Fatalf("thinking estimate stuck at %d after streaming deltas", last)
+	}
+	if got := tui.status(); !strings.Contains(got, " tokens") {
+		t.Fatalf("status while thinking lost tokens: %q", got)
+	}
+	reasoning := 55
+	tui.onEvent(sweet.Record{
+		Type:                  "message_update",
+		Usage:                 &sweet.Usage{Reasoning: &reasoning},
+		AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_end", Content: tui.thinkText},
+	})
+	if tui.thinkingTokens != reasoning {
+		t.Fatalf("thinking tokens after thinking_end = %d, want %d", tui.thinkingTokens, reasoning)
+	}
+	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "answer"}})
+	if got := tui.status(); !strings.HasPrefix(got, "Streaming · ") || !strings.Contains(got, "55 tokens") {
+		t.Errorf("streaming status lost thinking tokens: %q", got)
+	}
+	tui.onEvent(sweet.Record{Type: "message_end", Message: []byte(`{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"answer"}],"usage":{"reasoning":55}}`)})
+	if tui.thinkingTokens != reasoning {
+		t.Errorf("thinking tokens after message_end = %d, want %d", tui.thinkingTokens, reasoning)
+	}
+	tui.onEvent(sweet.Record{Type: "message_start", Message: []byte(`{"role":"assistant"}`)})
+	if tui.thinkingTokens != 0 {
+		t.Errorf("thinking tokens after next message_start = %d, want 0", tui.thinkingTokens)
 	}
 }
 
@@ -743,15 +832,17 @@ func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
 	tui.input = []rune("describe this")
 	tui.cursor = len(tui.input)
 	rows := frameSegments(tui.frame())
-	footerRow := tui.height - 2
-	if status := strings.Join(rows[footerRow], ""); !strings.Contains(status, "─") {
-		t.Errorf("hairline row = %q", status)
+	if top := strings.Join(rows[tui.height-3], ""); !strings.Contains(top, "╭") || !strings.Contains(top, "╮") {
+		t.Errorf("composer top border = %q", top)
 	}
-	if attach := strings.Join(rows[tui.height-1], ""); !strings.Contains(attach, "[image 1]") {
+	if attach := strings.Join(rows[tui.height-2], ""); !strings.Contains(attach, "[image 1]") || !strings.Contains(attach, "│") {
 		t.Errorf("attachment row = %q", attach)
 	}
-	if input := strings.Join(rows[tui.height], ""); !strings.Contains(input, "› describe this") {
+	if input := strings.Join(rows[tui.height-1], ""); !strings.Contains(input, "› describe this") || !strings.Contains(input, "│") {
 		t.Errorf("input row = %q", input)
+	}
+	if bottom := strings.Join(rows[tui.height], ""); !strings.Contains(bottom, "╰") {
+		t.Errorf("input bottom border = %q", bottom)
 	}
 	// Backspace at the start removes the attachment.
 	tui.cursor = 0
