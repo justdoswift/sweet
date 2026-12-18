@@ -48,7 +48,11 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 			case "image":
 				images++
 			case "toolCall":
-				calls = append(calls, toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID})
+				c := toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID}
+				if b.Name == "subagent" {
+					startSubagentCall(&c, b.Arguments)
+				}
+				calls = append(calls, c)
 			}
 		}
 		return sb.String(), images, calls

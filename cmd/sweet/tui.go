@@ -40,8 +40,22 @@ type toolCall struct {
 	name    string
 	args    string
 	toolID  string
+	parent  string
 	running bool
 	err     bool
+	setup   bool
+	started time.Time
+	ended   time.Time
+	// durationMs is Pi's own tool_execution_end duration when reported.
+	durationMs int64
+
+	// subagentMode and subagents describe a subagent call: pi-subagents
+	// streams live child state through tool_execution_update, which lands here.
+	subagentMode string
+	subagents    []subagentChild
+	// children are nested tool names invoked through this call (a codemode
+	// script's bash, a workflow's subagent_launch), used for its digest.
+	children []string
 }
 
 type item struct {
@@ -142,10 +156,20 @@ type sessionStats struct {
 	steps        int
 	llmTime      time.Duration
 	toolTime     time.Duration
+	setupTime    time.Duration
+	setupCalls   int
 	ttftTime     time.Duration
 	ttftSteps    int
 	decodeTime   time.Duration
 	decodeTokens int
+}
+
+// nestedToolStart tracks a tool call made inside codemode or a subagent so the
+// status line can name the real work and setup installs can be timed.
+type nestedToolStart struct {
+	name    string
+	started time.Time
+	setup   bool
 }
 
 type tui struct {
@@ -176,11 +200,14 @@ type tui struct {
 	requestStarted time.Time // when the current LLM request began
 	firstTokenAt   time.Time // when its first delta arrived
 	toolStarts     map[string]time.Time
+	nestedStarts   map[string]nestedToolStart
 
 	model          string
 	modelID        string
 	modelProvider  string
 	thinking       string
+	fusion         bool
+	trace          *sessionTrace
 	tokens         int
 	thinkingTokens int    // current assistant step's thinking token count
 	thinkText      string // streamed thinking text, only used to estimate tokens
@@ -203,7 +230,7 @@ type tui struct {
 	quit      bool
 }
 
-func runTUI(client *sweet.Client) int {
+func runTUI(client *sweet.Client, fusion bool) int {
 	fd := int(os.Stdin.Fd())
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
@@ -211,10 +238,22 @@ func runTUI(client *sweet.Client) int {
 	}
 	defer term.Restore(fd, oldState)
 
-	t := &tui{client: client, model: "pi", streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
+	t := &tui{client: client, model: "pi", fusion: fusion, streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
 	t.cwd, t.branch = cwdAndBranch()
 	t.loadState()
 	reportGexiEvent("session.start", "", t.sessionID)
+	t.trace = newSessionTrace("tui")
+	defer t.trace.close()
+	t.trace.note("session", map[string]any{
+		"session_id":   t.sessionID,
+		"session_file": t.sessionFile,
+		"cwd":          t.cwd,
+		"branch":       t.branch,
+		"model":        t.modelID,
+		"provider":     t.modelProvider,
+		"thinking":     t.thinking,
+		"fusion":       t.fusion,
+	})
 
 	keys := make(chan keyEvent, 64)
 	go readKeys(os.Stdin, keys)
@@ -851,6 +890,7 @@ func (t *tui) applyThinking(ix int) {
 	defer cancel()
 	if resp, err := t.client.Call(ctx, map[string]any{"type": "set_thinking_level", "level": level}); err == nil && resp.Success {
 		t.thinking = level
+		t.trace.note("thinking_changed", map[string]any{"level": level})
 	}
 }
 
@@ -892,6 +932,7 @@ func (t *tui) chooseModel() {
 	if t.model == "" {
 		t.model = m.ID
 	}
+	t.trace.note("model_changed", map[string]any{"model": m.ID, "provider": m.Provider})
 	if desired == "" {
 		return
 	}
@@ -919,6 +960,7 @@ func (t *tui) chooseModel() {
 	}
 	if r, err := t.client.Call(ctx, map[string]any{"type": "set_thinking_level", "level": level}); err == nil && r.Success {
 		t.thinking = level
+		t.trace.note("thinking_changed", map[string]any{"level": level})
 	} else {
 		t.items = append(t.items, item{kind: itemNote, text: "could not set effort level"})
 	}
@@ -1030,6 +1072,7 @@ func (t *tui) send(text string, images []sweet.Image) {
 		t.requestStarted = now
 		t.firstTokenAt = time.Time{}
 	}
+	t.trace.note("user_"+kind, map[string]any{"text": text, "images": len(images)})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1072,6 +1115,7 @@ func (t *tui) onResponse(r cmdResult) {
 
 func (t *tui) abort() {
 	t.statusOverride = "Aborting"
+	t.trace.note("abort", nil)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1080,6 +1124,7 @@ func (t *tui) abort() {
 }
 
 func (t *tui) onEvent(ev sweet.Record) {
+	t.trace.event(ev)
 	switch ev.Type {
 	case "message_start":
 		var msg struct {
@@ -1196,34 +1241,77 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 	case "tool_execution_start":
 		t.streamIdx, t.thinkIdx = -1, -1
+		if ev.ParentToolCallID != "" {
+			// Nested calls (codemode's bash, a subagent workflow's launches)
+			// belong to their parent's tool line, not a new transcript group.
+			t.noteNestedTool(ev.ParentToolCallID, ev.ToolName)
+			t.startNestedTool(ev)
+			return
+		}
 		if t.toolStarts == nil {
 			t.toolStarts = map[string]time.Time{}
 		}
+		now := t.clockNow()
 		if ev.ToolCallID != "" {
-			t.toolStarts[ev.ToolCallID] = t.clockNow()
+			t.toolStarts[ev.ToolCallID] = now
 		}
-		call := toolCall{name: ev.ToolName, args: briefArgs(ev.Args), toolID: ev.ToolCallID, running: true}
+		call := toolCall{
+			name: ev.ToolName, args: briefArgs(ev.Args), toolID: ev.ToolCallID,
+			running: true, setup: ev.ToolName == "bash" && isSetupCommand(commandFromArgs(ev.Args)),
+			started: now,
+		}
+		if ev.ToolName == "subagent" {
+			startSubagentCall(&call, ev.Args)
+		}
 		if n := len(t.items); n > 0 && t.items[n-1].kind == itemToolGroup {
 			t.items[n-1].tools = append(t.items[n-1].tools, call)
 		} else {
 			t.items = append(t.items, item{kind: itemToolGroup, tools: []toolCall{call}})
 		}
+	case "tool_execution_update":
+		if ev.ParentToolCallID != "" {
+			return
+		}
+		if tc := t.findToolCall(ev.ToolCallID); tc != nil && tc.name == "subagent" {
+			tc.applySubagentUpdate(ev.PartialResult)
+		}
 	case "tool_execution_end":
+		if ev.ParentToolCallID != "" {
+			t.finishNestedTool(ev)
+			return
+		}
 		now := t.clockNow()
+		var toolDuration time.Duration
 		if start, ok := t.toolStarts[ev.ToolCallID]; ok {
 			if d := now.Sub(start); d > 0 {
+				toolDuration = d
 				t.stats.toolTime += d
 			}
 			delete(t.toolStarts, ev.ToolCallID)
+		} else if ev.DurationMs > 0 {
+			toolDuration = time.Duration(ev.DurationMs) * time.Millisecond
 		}
 		for i := len(t.items) - 1; i >= 0; i-- {
 			if t.items[i].kind != itemToolGroup {
 				continue
 			}
 			for j := range t.items[i].tools {
-				if t.items[i].tools[j].toolID == ev.ToolCallID {
-					t.items[i].tools[j].running = false
-					t.items[i].tools[j].err = ev.IsError
+				tc := &t.items[i].tools[j]
+				if tc.toolID != ev.ToolCallID {
+					continue
+				}
+				tc.running = false
+				tc.err = ev.IsError
+				tc.ended = now
+				if ev.DurationMs > 0 {
+					tc.durationMs = ev.DurationMs
+				}
+				if tc.setup && toolDuration > 0 {
+					t.stats.setupTime += toolDuration
+					t.stats.setupCalls++
+				}
+				if tc.name == "subagent" {
+					tc.finishSubagentCall(ev.Result)
 				}
 			}
 		}
@@ -1252,6 +1340,20 @@ func (t *tui) onEvent(ev sweet.Record) {
 		reportGexiEvent("turn.end", t.lastAnswer, t.sessionID)
 		t.lastAnswer = ""
 		if d := diffStats(t.stats, t.turnBase); d.steps > 0 || d.llmTime > 0 || d.toolTime > 0 {
+			t.trace.note("turn_end", map[string]any{
+				"turns":           d.turns,
+				"steps":           d.steps,
+				"llm_ms":          d.llmTime.Milliseconds(),
+				"tool_ms":         d.toolTime.Milliseconds(),
+				"setup_ms":        d.setupTime.Milliseconds(),
+				"setup_calls":     d.setupCalls,
+				"ttft_steps":      d.ttftSteps,
+				"ttft_ms":         d.ttftTime.Milliseconds(),
+				"decode_ms":       d.decodeTime.Milliseconds(),
+				"decode_tokens":   d.decodeTokens,
+				"tokens":          t.tokens,
+				"thinking_tokens": t.thinkingTokens,
+			})
 			t.items = append(t.items, item{kind: itemNote, text: turnSummary(d)})
 		}
 		t.busy = false
@@ -1260,6 +1362,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.requestStarted = time.Time{}
 		t.firstTokenAt = time.Time{}
 		t.toolStarts = map[string]time.Time{}
+		t.nestedStarts = map[string]nestedToolStart{}
 		t.streamIdx, t.thinkIdx = -1, -1
 	}
 }
@@ -1299,6 +1402,8 @@ func diffStats(a, b sessionStats) sessionStats {
 		steps:        a.steps - b.steps,
 		llmTime:      a.llmTime - b.llmTime,
 		toolTime:     a.toolTime - b.toolTime,
+		setupTime:    a.setupTime - b.setupTime,
+		setupCalls:   a.setupCalls - b.setupCalls,
 		ttftTime:     a.ttftTime - b.ttftTime,
 		ttftSteps:    a.ttftSteps - b.ttftSteps,
 		decodeTime:   a.decodeTime - b.decodeTime,
@@ -1337,6 +1442,9 @@ func turnSummary(s sessionStats) string {
 	if s.toolTime > 0 {
 		parts = append(parts, "tools "+formatStatDuration(s.toolTime))
 	}
+	if s.setupTime > 0 {
+		parts = append(parts, "setup "+formatStatDuration(s.setupTime))
+	}
 	if s.ttftSteps > 0 {
 		parts = append(parts, "first token "+firstTokenAvg(s))
 	}
@@ -1344,6 +1452,17 @@ func turnSummary(s sessionStats) string {
 		parts = append(parts, sp)
 	}
 	return "用时 " + strings.Join(parts, " · ")
+}
+
+// setupStat is the stats-panel value for install/download setup time.
+func setupStat(s sessionStats) string {
+	if s.setupTime <= 0 && s.setupCalls == 0 {
+		return "—"
+	}
+	if s.setupCalls > 0 {
+		return fmt.Sprintf("%s · %d calls", formatStatDuration(s.setupTime), s.setupCalls)
+	}
+	return formatStatDuration(s.setupTime)
 }
 
 func (t *tui) appendDelta(delta string) {
@@ -1409,6 +1528,94 @@ func (t *tui) toolRunning() bool {
 	return false
 }
 
+// findToolCall returns the live tool call with id, or nil.
+func (t *tui) findToolCall(id string) *toolCall {
+	if id == "" {
+		return nil
+	}
+	for i := len(t.items) - 1; i >= 0; i-- {
+		if t.items[i].kind != itemToolGroup {
+			continue
+		}
+		for j := range t.items[i].tools {
+			if t.items[i].tools[j].toolID == id {
+				return &t.items[i].tools[j]
+			}
+		}
+	}
+	return nil
+}
+
+// noteNestedTool records a tool invoked through parent (codemode's bash, a
+// workflow's subagent_launch) on the parent's line.
+func (t *tui) noteNestedTool(parentID, name string) {
+	if tc := t.findToolCall(parentID); tc != nil && name != "" {
+		tc.children = append(tc.children, name)
+	}
+}
+
+// startNestedTool tracks a nested call's start, name and whether it is setup
+// work so the status line can name it and setup time can be counted.
+func (t *tui) startNestedTool(ev sweet.Record) {
+	if ev.ToolCallID == "" {
+		return
+	}
+	if t.nestedStarts == nil {
+		t.nestedStarts = map[string]nestedToolStart{}
+	}
+	t.nestedStarts[ev.ToolCallID] = nestedToolStart{
+		name:    ev.ToolName,
+		started: t.clockNow(),
+		setup:   ev.ToolName == "bash" && isSetupCommand(commandFromArgs(ev.Args)),
+	}
+}
+
+// finishNestedTool removes a nested call and adds its time to setup stats when
+// it was an install/download command.
+func (t *tui) finishNestedTool(ev sweet.Record) {
+	if t.nestedStarts == nil {
+		return
+	}
+	st, ok := t.nestedStarts[ev.ToolCallID]
+	if !ok {
+		return
+	}
+	delete(t.nestedStarts, ev.ToolCallID)
+	if !st.setup {
+		return
+	}
+	d := t.clockNow().Sub(st.started)
+	if ev.DurationMs > 0 {
+		d = time.Duration(ev.DurationMs) * time.Millisecond
+	}
+	if d > 0 {
+		t.stats.setupTime += d
+		t.stats.setupCalls++
+	}
+}
+
+// runningSubagents counts subagent calls still running and names the first
+// one, so the input box can say what is taking the time.
+func (t *tui) runningSubagents() (int, string) {
+	count := 0
+	first := ""
+	for _, it := range t.items {
+		if it.kind != itemToolGroup {
+			continue
+		}
+		for _, tool := range it.tools {
+			if !tool.running || tool.name != "subagent" {
+				continue
+			}
+			count++
+			if first == "" && len(tool.subagents) > 0 {
+				first = tool.subagents[0].Agent
+			}
+		}
+	}
+	return count, first
+}
+
 func (t *tui) status() string {
 	if t.statusOverride != "" {
 		return t.statusOverride
@@ -1416,10 +1623,15 @@ func (t *tui) status() string {
 	if !t.busy {
 		return ""
 	}
-	tools := t.toolRunning()
+	tools := t.toolRunning() || len(t.nestedStarts) > 0
 	status := "Thinking"
 	if tools {
-		status = "Running Tools"
+		status = t.runningToolStatus()
+		if n, first := t.runningSubagents(); n == 1 && first != "" {
+			status = "Subagent " + first
+		} else if n > 1 {
+			status = fmt.Sprintf("Subagents %d", n)
+		}
 	}
 	if !t.thinkStarted.IsZero() {
 		d := t.clockNow().Sub(t.thinkStarted)
@@ -1437,6 +1649,53 @@ func (t *tui) status() string {
 		status += " · " + formatCount(t.thinkingTokens) + " tokens"
 	}
 	return status
+}
+
+// runningToolStatus names the tool that is actually taking the time, preferring
+// a nested call (codemode's bash) over the enclosing codemode script.
+func (t *tui) runningToolStatus() string {
+	if len(t.nestedStarts) > 0 {
+		var latest nestedToolStart
+		found := false
+		for _, st := range t.nestedStarts {
+			if !found || st.started.After(latest.started) {
+				latest, found = st, true
+			}
+		}
+		if found && latest.name != "" {
+			status := "Running " + latest.name
+			if latest.setup {
+				status += " (setup)"
+			}
+			return status
+		}
+	}
+	var running []toolCall
+	for _, it := range t.items {
+		if it.kind != itemToolGroup {
+			continue
+		}
+		for _, tool := range it.tools {
+			if tool.running {
+				running = append(running, tool)
+			}
+		}
+	}
+	if len(running) == 1 {
+		name := running[0].name
+		if name == "codemode" && len(running[0].children) > 0 {
+			name += ": " + running[0].children[len(running[0].children)-1]
+		}
+		status := "Running " + name
+		if running[0].setup {
+			status += " (setup)"
+		}
+		return status
+	}
+	if len(running) > 1 {
+		return fmt.Sprintf("Running %d tools", len(running))
+	}
+	return "Running Tools"
 }
 
 func (it *item) render(width int, expandTools bool) []sweet.Line {
@@ -1460,12 +1719,23 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 			return nil
 		}
 		running, failed := 0, 0
+		var firstStart, lastEnd time.Time
 		for _, tool := range it.tools {
 			if tool.running {
 				running++
 			}
 			if tool.err {
 				failed++
+			}
+			if !tool.started.IsZero() && (firstStart.IsZero() || tool.started.Before(firstStart)) {
+				firstStart = tool.started
+			}
+			end := tool.ended
+			if tool.running && end.IsZero() {
+				end = timeNow()
+			}
+			if !end.IsZero() && end.After(lastEnd) {
+				lastEnd = end
 			}
 		}
 		marker, markerStyle := "✓", "32"
@@ -1474,13 +1744,14 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		} else if failed > 0 {
 			marker, markerStyle = "✗", "31"
 		}
-		noun := "commands"
-		if len(it.tools) == 1 {
-			noun = "command"
-		}
-		summary := fmt.Sprintf("Ran %d %s", len(it.tools), noun)
+		summary := toolGroupTitle(it.tools)
 		if failed > 0 {
 			summary += fmt.Sprintf(" (%d failed)", failed)
+		}
+		if !firstStart.IsZero() && lastEnd.After(firstStart) {
+			if ms := lastEnd.Sub(firstStart).Milliseconds(); ms >= 100 {
+				summary += " · " + formatElapsedMs(ms)
+			}
 		}
 		arrow := "▸"
 		if expandTools {
@@ -1489,15 +1760,10 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		out := []sweet.Line{{{Text: marker + " ", Style: markerStyle}, {Text: summary, Style: ""}, {Text: " " + arrow, Style: "2"}}}
 		if expandTools {
 			for _, tool := range it.tools {
-				spans := []sweet.Span{{Text: "  ● ", Style: "2"}, {Text: tool.name, Style: "1"}}
-				if tool.args != "" {
-					spans = append(spans, sweet.Span{Text: " " + tool.args})
-				}
-				out = append(out, sweet.WrapSpans(spans, nil, []sweet.Span{{Text: "    "}}, width)...)
-				if tool.err {
-					out = append(out, sweet.Line{{Text: "    ✗ ", Style: "31"}, {Text: tool.name, Style: "31"}})
-				}
+				out = append(out, tool.renderExpanded(width)...)
 			}
+		} else if digest := toolGroupDigest(it.tools, width); digest != "" {
+			out = append(out, sweet.Line{{Text: "  ", Style: "2"}, {Text: digest, Style: "2"}})
 		}
 		return out
 	case itemNote:
@@ -1551,6 +1817,9 @@ func (t *tui) draw() {
 		}
 		if t.items[i].kind == itemToolGroup {
 			toolLines = append(toolLines, len(lines))
+			if !t.expandTools && len(rendered) > 1 {
+				toolLines = append(toolLines, len(lines)+1)
+			}
 		}
 		lines = append(lines, rendered...)
 	}
@@ -1627,6 +1896,9 @@ func (t *tui) drawBox(buf *strings.Builder, top, w int, inputLines [][]rune) {
 		label = append(label, sweet.Span{Text: " — ", Style: "2"})
 	}
 	label = append(label, sweet.Span{Text: t.model, Style: "32"})
+	if t.fusion {
+		label = append(label, sweet.Span{Text: " · Fusion", Style: "2"})
+	}
 	labelW := spansWidth(label)
 	if labelW > inner-5 {
 		// Too narrow for the full label: keep the model alone.
@@ -1862,6 +2134,7 @@ func (t *tui) statsLines(w int) []sweet.Line {
 		{"Turns", fmt.Sprintf("%d turns · %d steps", s.turns, s.steps)},
 		{"LLM time", formatStatDuration(s.llmTime)},
 		{"Tool time", formatStatDuration(s.toolTime)},
+		{"Setup time", setupStat(s)},
 		{"First token", firstTokenAvg(s)},
 		{"Speed", decodeSpeed(s)},
 	}

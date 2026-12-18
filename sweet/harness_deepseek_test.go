@@ -97,12 +97,12 @@ func writeFakeAgentDir(t *testing.T, baseURL string) string {
 	return dir
 }
 
-// TestDeepSeekExtensionStripsReasoningAndCapsEffort runs a real Pi against a
+// TestDeepSeekExtensionStripsReasoningAndKeepsEffort runs a real Pi against a
 // fake provider twice: with the harness, the second request must have no
-// reasoning_content on the previous assistant message and reasoning_effort
-// capped at high; without it, Pi echoes the reasoning and sends max. This is
-// the regression check for the DeepSeek reasoning-loop extension.
-func TestDeepSeekExtensionStripsReasoningAndCapsEffort(t *testing.T) {
+// reasoning_content on the previous assistant message while the requested
+// max effort is preserved; without it, Pi echoes the reasoning and sends max.
+// This is the regression check for the DeepSeek reasoning-loop extension.
+func TestDeepSeekExtensionStripsReasoningAndKeepsEffort(t *testing.T) {
 	piPath, err := exec.LookPath("pi")
 	if err != nil {
 		t.Skip("pi is not on PATH")
@@ -168,11 +168,11 @@ func TestDeepSeekExtensionStripsReasoningAndCapsEffort(t *testing.T) {
 	if len(withHarness) < 2 {
 		t.Fatalf("with harness: %d requests, want at least 2", len(withHarness))
 	}
-	if got := withHarness[0]["reasoning_effort"]; got != "high" {
-		t.Errorf("with harness: first request effort = %v, want high (capped from max)", got)
+	if got := withHarness[0]["reasoning_effort"]; got != "max" {
+		t.Errorf("with harness: first request effort = %v, want max", got)
 	}
-	if got := withHarness[1]["reasoning_effort"]; got != "high" {
-		t.Errorf("with harness: second request effort = %v, want high", got)
+	if got := withHarness[1]["reasoning_effort"]; got != "max" {
+		t.Errorf("with harness: second request effort = %v, want max", got)
 	}
 	if msg := assistantOf(withHarness[1]); msg == nil {
 		t.Fatal("with harness: second request has no assistant message")

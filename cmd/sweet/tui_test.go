@@ -134,16 +134,16 @@ func TestToolGroupRendersSummary(t *testing.T) {
 		{name: "bash", args: "ls", toolID: "4"},
 	}}
 	collapsed := it.render(80, false)
-	if len(collapsed) != 1 {
-		t.Fatalf("collapsed group = %d lines, want 1: %+v", len(collapsed), collapsed)
+	if len(collapsed) != 2 {
+		t.Fatalf("collapsed group = %d lines, want 2 (summary + digest): %+v", len(collapsed), collapsed)
 	}
 	if got := lineText(collapsed[0]); got != "✗ Ran 4 commands (1 failed) ▸" {
 		t.Errorf("collapsed summary = %q", got)
 	}
-	expanded := it.render(80, true)
-	if len(expanded) != 5 { // summary + four calls, the failed one with its ✗ line
-		// four calls + one error line + summary = 6? counted below
+	if got := lineText(collapsed[1]); !strings.Contains(got, "codemode:") || !strings.Contains(got, "which openkodo") {
+		t.Errorf("collapsed digest = %q, want what ran", got)
 	}
+	expanded := it.render(80, true)
 	if len(expanded) < 5 {
 		t.Fatalf("expanded group = %d lines: %+v", len(expanded), expanded)
 	}
@@ -401,7 +401,7 @@ func TestResponseTimerRunsThroughTools(t *testing.T) {
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running Tools 0s" {
+	if got := tui.status(); got != "Running bash 0s" {
 		t.Fatalf("status during tool = %q", got)
 	}
 	now = base.Add(4 * time.Second)
@@ -416,6 +416,60 @@ func TestResponseTimerRunsThroughTools(t *testing.T) {
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
 	if got := tui.status(); got != "" {
 		t.Errorf("status after settle = %q, want empty", got)
+	}
+}
+
+func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	now := base
+	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c1", Args: []byte(`{"command":"ls"}`)})
+	if got := tui.status(); got != "Running bash 0s" {
+		t.Fatalf("status during bash = %q", got)
+	}
+	now = base.Add(2 * time.Second)
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c1"})
+	if got := tui.status(); got != "Thinking 2s" {
+		t.Errorf("status after bash = %q", got)
+	}
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "codemode", ToolCallID: "c2", Args: []byte(`{"code":"..."}`)})
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c2/1", ParentToolCallID: "c2", Args: []byte(`{"command":"python3 -m pip install foo"}`)})
+	if got := tui.status(); got != "Running bash (setup) 2s" {
+		t.Fatalf("status during setup = %q", got)
+	}
+	var box strings.Builder
+	tui.drawBox(&box, 1, 80, [][]rune{[]rune("hello")})
+	if bottom := boxRows(box.String())[3]; !strings.Contains(bottom, "~ Running bash (setup) 2s") {
+		t.Errorf("input box bottom = %q, want setup phase and elapsed time", bottom)
+	} else if w := sweet.DisplayWidth(bottom); w > 80 {
+		t.Errorf("input box bottom width = %d, want <= 80: %q", w, bottom)
+	}
+	now = base.Add(5 * time.Second)
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c2/1", ParentToolCallID: "c2", DurationMs: 3000})
+	if tui.stats.setupTime != 3*time.Second || tui.stats.setupCalls != 1 {
+		t.Fatalf("setup stats = %v/%d, want 3s/1", tui.stats.setupTime, tui.stats.setupCalls)
+	}
+	now = base.Add(6 * time.Second)
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "codemode", ToolCallID: "c2"})
+	tui.onEvent(sweet.Record{Type: "agent_settled"})
+	var summary string
+	for _, it := range tui.items {
+		if it.kind == itemNote {
+			summary = it.text
+		}
+	}
+	if !strings.Contains(summary, "setup 3.0s") {
+		t.Errorf("turn summary missing setup time: %q", summary)
+	}
+	tui.statsOpen = true
+	var panel strings.Builder
+	for _, l := range tui.statsLines(80) {
+		panel.WriteString(lineText(l) + "\n")
+	}
+	for _, want := range []string{"Setup time", "3.0s · 1 calls"} {
+		if !strings.Contains(panel.String(), want) {
+			t.Errorf("stats panel missing %q in:\n%s", want, panel.String())
+		}
 	}
 }
 
@@ -620,7 +674,10 @@ func TestWhitespaceTextDoesNotSplitToolGroups(t *testing.T) {
 		t.Fatalf("tool groups not merged across whitespace text: %+v", tui.items)
 	}
 	lines := tui.items[0].render(80, false)
-	if len(lines) != 1 || lineText(lines[0]) != "✓ Ran 2 commands ▸" {
+	if len(lines) != 2 || lineText(lines[0]) != "✓ Ran 2 commands ▸" {
 		t.Errorf("group summary = %+v", lines)
+	}
+	if got := lineText(lines[1]); got != "  bash · bash" {
+		t.Errorf("group digest = %q", got)
 	}
 }

@@ -1,0 +1,557 @@
+/**
+ * Plan D: Sweet's Plan A harness with oppi's tool layer ported in.
+ *
+ * Plan D is Sweet's default harness: Sweet's Plan A prompt/progress/subagent
+ * sections plus oppi's tool layer. Set SWEET_PLAN_D=0 (sweet --plan-d=false)
+ * to use the original tools instead. It replaces Pi's four default tools:
+ *
+ *   bash   default timeout, stated in the tool description and in the result; on timeout only the
+ *          foreground command is stopped, background jobs (`cmd &`, nohup, setsid, daemons) keep
+ *          running; output goes to a file, so a chatty background job can neither block the call nor
+ *          die of SIGPIPE; long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the
+ *          full output saved and a `sed -n` hint; carriage-return progress bars are collapsed.
+ *   read   Pi's read, but an image result names its file.
+ *   edit   Pi's multi-edit, but the result shows the changed lines (no bare "success").
+ *   write  Pi's write, but the result says what was written.
+ *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
+ *          fails with Pi's validation error, which names the expected parameter.
+ *
+ * Settings (environment): SWEET_BASH_TIMEOUT / OPPI_BASH_TIMEOUT (seconds, default 300),
+ * SWEET_MAX_OUTPUT_CHARS / OPPI_MAX_OUTPUT_CHARS (default 12000),
+ * SWEET_OUTPUT_DIR / OPPI_OUTPUT_DIR (default /tmp/sweet-output),
+ * SWEET_TIME_BUDGET_SEC (total run budget), SWEET_BUDGET_RESERVE_FRACTION (default 0.2),
+ * SWEET_SETUP_BUDGET_FRACTION (default 0.25), SWEET_SETUP_MAX_FAILURES (default 2).
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import {
+	createEditToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
+	type ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+const num = (names: string[], fallback: number) => {
+	for (const name of names) {
+		const value = Number(process.env[name]);
+		if (Number.isFinite(value) && value > 0) return value;
+	}
+	return fallback;
+};
+const DEFAULT_TIMEOUT_S = num(["SWEET_BASH_TIMEOUT", "OPPI_BASH_TIMEOUT"], 300);
+const MAX_TIMEOUT_S = 24 * 3600;
+const MAX_OUTPUT_CHARS = num(["SWEET_MAX_OUTPUT_CHARS", "OPPI_MAX_OUTPUT_CHARS"], 12_000);
+const OUTPUT_DIR = process.env.SWEET_OUTPUT_DIR || process.env.OPPI_OUTPUT_DIR || "/tmp/sweet-output";
+const KILL_GRACE_MS = 2_000;
+const EDIT_SNIPPET_CHARS = 3_000;
+const IS_LINUX = process.platform === "linux";
+const TIME_BUDGET_ENV = "SWEET_TIME_BUDGET_SEC";
+const BUDGET_RESERVE_FRACTION_ENV = "SWEET_BUDGET_RESERVE_FRACTION";
+const SETUP_BUDGET_FRACTION_ENV = "SWEET_SETUP_BUDGET_FRACTION";
+const SETUP_MAX_FAILURES_ENV = "SWEET_SETUP_MAX_FAILURES";
+// Installs and downloads are the usual way a run spends a large part of its
+// budget. They get a shared setup budget and a small circuit breaker so a
+// failed package attempt does not turn into an endless retry chain.
+const SETUP_COMMAND_RE =
+	/(?:^|[;&|]\s*|\n\s*)(?:sudo\s+)?(?:apt-get|apt|pip3?|python3?\s+-m\s+pip|npm|pnpm|yarn|brew|cargo|go|gem|composer|bundle|nvm|rustup)\s+(?:install|ci|add|update|upgrade)\b|(?:^|[;&|]\s*|\n\s*)(?:sudo\s+)?uv\s+(?:pip\s+)?(?:install|add)\b|(?:^|[;&|]\s*|\n\s*)(?:sudo\s+)?git\s+clone\b|(?:^|[;&|]\s*|\n\s*)(?:sudo\s+)?(?:curl|wget)\b/i;
+
+function positiveEnv(name: string): number {
+	const value = Number(process.env[name] ?? "");
+	return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function fractionEnv(name: string, fallback: number): number {
+	const value = Number(process.env[name] ?? "");
+	return Number.isFinite(value) && value >= 0 && value < 1 ? value : fallback;
+}
+
+function intEnv(name: string, fallback: number): number {
+	const value = Number(process.env[name] ?? "");
+	return Number.isInteger(value) && value >= 1 ? value : fallback;
+}
+
+function isSetupCommand(command: string): boolean {
+	return SETUP_COMMAND_RE.test(command);
+}
+
+let budgetStartedAt = Date.now();
+let setupSeconds = 0;
+let setupFailures = 0;
+
+function resetBudgetClock(): void {
+	budgetStartedAt = Date.now();
+	setupSeconds = 0;
+	setupFailures = 0;
+}
+
+interface BudgetSnapshot {
+	budget: number;
+	elapsed: number;
+	remaining: number;
+	reserve: number;
+}
+
+function budgetSnapshot(): BudgetSnapshot | null {
+	const budget = positiveEnv(TIME_BUDGET_ENV);
+	if (budget <= 0) return null;
+	const elapsed = Math.max(0, (Date.now() - budgetStartedAt) / 1000);
+	const remaining = Math.max(0, budget - elapsed);
+	const reserve = budget * fractionEnv(BUDGET_RESERVE_FRACTION_ENV, 0.2);
+	return { budget, elapsed, remaining, reserve };
+}
+
+function budgetBlocked(text: string, details: Record<string, unknown>) {
+	return {
+		content: [{ type: "text" as const, text }],
+		details: { blocked: true, ...details },
+		isError: true,
+	};
+}
+
+// ---------------------------------------------------------------------------------------------
+// System prompt
+// ---------------------------------------------------------------------------------------------
+
+const PLAN_D_GUIDANCE = [
+	"## Plan D tool behavior",
+	"",
+	`- bash runs each command in a fresh shell in the working directory. A command stops after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & . They keep running after the call returns.`,
+	`- Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file named in the result.`,
+	"- read returns an image with its path. edit returns the changed lines; put all changes to one file in a single call. write says what was written.",
+	"- If a time budget is active, bash commands are capped to the remaining time (leaving a final reserve) and installs/downloads share a setup budget. When a limit is hit, use existing tools and finish the required output instead of retrying.",
+	"- No one will answer questions: work until the task is fully done, verify the result once, then reply with a short summary.",
+	"- Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.",
+].join("\n");
+
+// ---------------------------------------------------------------------------------------------
+// Argument aliases: what models from other harnesses send. Unknown keys are left for Pi's validator.
+// ---------------------------------------------------------------------------------------------
+
+function alias(args: unknown, map: Record<string, string>): unknown {
+	if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+	const out: Record<string, unknown> = { ...(args as Record<string, unknown>) };
+	for (const [from, to] of Object.entries(map)) {
+		if (from in out && !(to in out)) out[to] = out[from];
+		if (from in out) delete out[from];
+	}
+	return out;
+}
+
+/**
+ * After aliasing: a missing required argument fails here with a message that lists every parameter,
+ * instead of reaching the tool (or Pi's validator, which names only the missing one).
+ */
+function requireArgs(tool: string, args: unknown, params: Record<string, string>, required: string[]): unknown {
+	if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+	const given = args as Record<string, unknown>;
+	const missing = required.filter((name) => given[name] === undefined);
+	if (missing.length === 0) return args;
+	const unknown = Object.keys(given).filter((k) => !(k in params));
+	const expected = Object.entries(params)
+		.map(([name, type]) => `${name} (${type}${required.includes(name) ? ", required" : ", optional"})`)
+		.join(", ");
+	throw new Error(
+		`${tool}: missing required argument ${missing.map((m) => `"${m}"`).join(", ")}.` +
+			(unknown.length ? ` Unknown argument ${unknown.map((u) => `"${u}"`).join(", ")}.` : "") +
+			` ${tool} takes: ${expected}.`,
+	);
+}
+
+const PATH_ALIASES = { file_path: "path", filePath: "path", filename: "path", file: "path", absolute_path: "path" };
+
+// ---------------------------------------------------------------------------------------------
+// Output shaping
+// ---------------------------------------------------------------------------------------------
+
+/** Keep what a terminal would show: text after the last carriage return on each line (progress bars). */
+export function collapseCarriageReturns(text: string): string {
+	if (!text.includes("\r")) return text;
+	return text
+		.replace(/\r\n/g, "\n")
+		.split("\n")
+		.map((line) => {
+			const parts = line.split("\r");
+			for (let i = parts.length - 1; i >= 0; i--) if (parts[i] !== "") return parts[i];
+			return "";
+		})
+		.join("\n");
+}
+
+const countLines = (text: string) => (text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0));
+
+/**
+ * Cut `text` to about `limit` chars, keeping 1/3 head and 2/3 tail on line boundaries, with a marker
+ * in the middle. `fullPath` is where the complete output is saved.
+ */
+export function truncateMiddle(text: string, limit: number, fullPath?: string): { text: string; truncated: boolean } {
+	if (text.length <= limit) return { text, truncated: false };
+	const headBudget = Math.floor(limit / 3);
+	const tailBudget = limit - headBudget;
+	let headEnd = text.lastIndexOf("\n", headBudget);
+	if (headEnd < headBudget / 2) headEnd = headBudget; // one very long line: cut inside it
+	else headEnd += 1;
+	let tailStart = text.indexOf("\n", text.length - tailBudget);
+	if (tailStart === -1 || tailStart - (text.length - tailBudget) > tailBudget / 2) tailStart = text.length - tailBudget;
+	else tailStart += 1;
+	const head = text.slice(0, headEnd);
+	const tail = text.slice(tailStart);
+	const firstOmitted = countLines(head) + (head.endsWith("\n") || head === "" ? 1 : 0);
+	const totalLines = countLines(text);
+	const lastOmitted = totalLines - countLines(tail) + (tail.startsWith("\n") ? 0 : text[tailStart - 1] === "\n" ? 0 : 1);
+	const omittedChars = tailStart - headEnd;
+	const where = fullPath
+		? ` Full output (${totalLines} lines): ${fullPath}. Search it with grep -n PATTERN ${fullPath}, or print a range with sed -n 'START,ENDp' ${fullPath}.`
+		: "";
+	const marker = `${head.endsWith("\n") ? "" : "\n"}[... ${omittedChars} chars omitted (lines ${firstOmitted}-${Math.max(firstOmitted, lastOmitted)} of ${totalLines}).${where} ...]\n`;
+	return { text: head + marker + tail, truncated: true };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Processes
+// ---------------------------------------------------------------------------------------------
+
+const SIGINT_BIT = 1n << 1n; // signal 2 -> bit 1 of the SigIgn mask
+
+/** Pids in process group `pgid` (Linux: /proc; elsewhere: ps). */
+function groupMembers(pgid: number): number[] {
+	if (existsSync("/proc/self/stat")) {
+		const pids: number[] = [];
+		for (const entry of readdirSync("/proc")) {
+			if (!/^\d+$/.test(entry)) continue;
+			try {
+				const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+				const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+				if (Number(fields[2]) === pgid) pids.push(Number(entry)); // state ppid pgrp ...
+			} catch {}
+		}
+		return pids;
+	}
+	const ps = spawnSync("ps", ["-A", "-o", "pid=,pgid="], { encoding: "utf8" });
+	return (ps.stdout || "")
+		.split("\n")
+		.map((line) => line.trim().split(/\s+/).map(Number))
+		.filter(([pid, group]) => group === pgid && pid > 0)
+		.map(([pid]) => pid);
+}
+
+/**
+ * A process the shell started with `&`: a non-interactive shell runs asynchronous commands with
+ * SIGINT ignored, and an ignored signal stays ignored across exec. (Linux only; elsewhere: false.)
+ */
+function isBackgroundJob(pid: number): boolean {
+	try {
+		const status = readFileSync(`/proc/${pid}/status`, "utf8");
+		const mask = /SigIgn:\s*([0-9a-f]+)/.exec(status)?.[1];
+		return mask !== undefined && (BigInt(`0x${mask}`) & SIGINT_BIT) !== 0n;
+	} catch {
+		return false;
+	}
+}
+
+const signal = (pid: number, sig: NodeJS.Signals) => {
+	try {
+		process.kill(pid, sig);
+	} catch {}
+};
+
+/** Stop the foreground part of a command: SIGINT to the group (background jobs ignore it), then SIGKILL what is left of the foreground. */
+async function stopForeground(pgid: number, exited: () => boolean): Promise<void> {
+	signal(-pgid, "SIGINT");
+	const deadline = Date.now() + KILL_GRACE_MS;
+	while (!exited() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+	if (IS_LINUX) {
+		for (const pid of groupMembers(pgid)) if (!isBackgroundJob(pid)) signal(pid, "SIGKILL");
+		signal(pgid, "SIGKILL"); // the shell itself
+		return;
+	}
+	// On macOS/other Unix there is no /proc signal mask. A background job
+	// started with `&` ignores SIGINT, so after the group SIGINT it survives;
+	// only fall back to killing the group if the foreground shell did not exit.
+	if (!exited()) signal(-pgid, "SIGKILL");
+}
+
+let runCounter = 0;
+
+interface ShellRun {
+	exitCode: number | null;
+	signal: NodeJS.Signals | null;
+	timedOut: boolean;
+	aborted: boolean;
+	seconds: number;
+	output: string;
+	outputFile: string;
+}
+
+async function runShell(command: string, cwd: string, timeoutS: number, abort?: AbortSignal): Promise<ShellRun> {
+	mkdirSync(OUTPUT_DIR, { recursive: true });
+	const outputFile = join(OUTPUT_DIR, `run-${process.pid}-${++runCounter}.log`);
+	const fd = openSync(outputFile, "w");
+	const started = Date.now();
+	// stdout and stderr go to a file, not a pipe: a background job that keeps the descriptor can
+	// write to it forever without blocking this call or getting SIGPIPE when the call returns.
+	const child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: process.env });
+	closeSync(fd);
+	let exited = false;
+	let timedOut = false;
+	let aborted = false;
+	const done = new Promise<{ code: number | null; sig: NodeJS.Signals | null }>((resolve, reject) => {
+		child.once("error", reject);
+		child.once("exit", (code, sig) => {
+			exited = true;
+			resolve({ code, sig });
+		});
+	});
+	const pgid = child.pid as number;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		void stopForeground(pgid, () => exited);
+	}, timeoutS * 1000);
+	const onAbort = () => {
+		aborted = true;
+		signal(-pgid, "SIGKILL");
+	};
+	abort?.addEventListener("abort", onAbort, { once: true });
+	try {
+		const { code, sig } = await done;
+		const size = statSync(outputFile).size;
+		const buffer = Buffer.alloc(size);
+		const readFd = openSync(outputFile, "r");
+		try {
+			// only what was written up to now: background jobs may keep appending
+			let offset = 0;
+			while (offset < size) {
+				const n = readSync(readFd, buffer, offset, size - offset, offset);
+				if (n <= 0) break;
+				offset += n;
+			}
+		} finally {
+			closeSync(readFd);
+		}
+		return {
+			exitCode: code,
+			signal: sig,
+			timedOut,
+			aborted,
+			seconds: (Date.now() - started) / 1000,
+			output: buffer.toString("utf8"),
+			outputFile,
+		};
+	} finally {
+		clearTimeout(timer);
+		abort?.removeEventListener("abort", onAbort);
+	}
+}
+
+function formatSeconds(s: number): string {
+	return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------------------------
+
+const bashSchema = Type.Object({
+	command: Type.String({ description: "Bash command to run" }),
+	timeout: Type.Optional(Type.Number({ description: `Seconds before the command is stopped (default ${DEFAULT_TIMEOUT_S})` })),
+});
+
+// Keep Pi's codemode output shape (r.output, r.exit_code, ...) while using
+// Plan D's process and output handling underneath.
+const bashOutputSchema = Type.Object({
+	output: Type.String({ description: "Combined stdout and stderr" }),
+	truncated: Type.Boolean(),
+	full_output_path: Type.Optional(Type.String()),
+	exit_code: Type.Number(),
+	wall_time_seconds: Type.Number(),
+});
+
+function bashTool() {
+	return {
+		name: "bash",
+		label: "bash",
+		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. Stopped after ${DEFAULT_TIMEOUT_S}s unless timeout is set; background jobs (cmd > log 2>&1 &) keep running. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
+		promptSnippet: "Run bash commands",
+		promptGuidelines: [
+			`bash stops a command after ${DEFAULT_TIMEOUT_S}s by default; start long-running services in the background and they keep running after the call returns.`,
+		],
+		parameters: bashSchema,
+		outputSchema: bashOutputSchema,
+		prepareArguments: (args: unknown) => {
+			const out = alias(args, { cmd: "command", script: "command", timeout_seconds: "timeout", timeoutSeconds: "timeout", timeout_sec: "timeout" }) as Record<string, unknown>;
+			if (out && typeof out.timeout === "string" && /^\d+(\.\d+)?$/.test(out.timeout)) out.timeout = Number(out.timeout);
+			return requireArgs("bash", out, { command: "string", timeout: "seconds" }, ["command"]);
+		},
+		async execute(_id: string, params: { command: string; timeout?: number }, abort: AbortSignal | undefined, _onUpdate: unknown, ctx: { cwd?: string } | undefined) {
+			const requested = params.timeout;
+			if (requested !== undefined && (!Number.isFinite(requested) || requested <= 0)) {
+				throw new Error(`Invalid timeout ${requested}: give a positive number of seconds (default ${DEFAULT_TIMEOUT_S}, max ${MAX_TIMEOUT_S}).`);
+			}
+			let timeoutS = Math.min(requested ?? DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S);
+			const cwd = ctx?.cwd || process.cwd();
+			if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
+			const budget = budgetSnapshot();
+			const setup = isSetupCommand(params.command);
+			let budgetNote: string | undefined;
+			if (budget) {
+				if (budget.remaining <= 0) {
+					return budgetBlocked(
+						`Time budget exhausted (${Math.round(budget.elapsed)}s of ${Math.round(budget.budget)}s used). Stop running commands and write the required output or final answer now.`,
+						{ budgetRemainingSec: 0, setupSeconds: Math.round(setupSeconds), setupFailures },
+					);
+				}
+				const cap = budget.remaining > budget.reserve ? budget.remaining - budget.reserve : Math.max(1, Math.min(5, budget.remaining));
+				if (timeoutS > cap) {
+					timeoutS = cap;
+					budgetNote = `[timeout capped to ${formatSeconds(timeoutS)} by the time budget]`;
+				}
+				if (setup) {
+					const setupBudget = budget.budget * fractionEnv(SETUP_BUDGET_FRACTION_ENV, 0.25);
+					const maxFailures = intEnv(SETUP_MAX_FAILURES_ENV, 2);
+					if (setupSeconds >= setupBudget || setupFailures >= maxFailures) {
+						return budgetBlocked(
+							`Setup budget exhausted (${Math.round(setupSeconds)}s of ${Math.round(setupBudget)}s used, ${setupFailures} failed/timed-out install or download). Do not start more installs or downloads; use tools already available or a simpler approach, and finish the required output.`,
+							{ budgetRemainingSec: Math.round(budget.remaining), setupSeconds: Math.round(setupSeconds), setupFailures },
+						);
+					}
+				}
+			}
+			const run = await runShell(params.command, cwd, timeoutS, abort);
+			if (budget && setup) {
+				setupSeconds += run.seconds;
+				if (run.timedOut || run.aborted || run.exitCode !== 0) setupFailures++;
+				else setupFailures = 0;
+			}
+			const rawOutput = collapseCarriageReturns(run.output);
+			let fullPath: string | undefined;
+			let output = rawOutput;
+			const truncated = output.length > MAX_OUTPUT_CHARS;
+			if (truncated) {
+				fullPath = run.outputFile.replace(/\.log$/, ".full.log");
+				copyFileSync(run.outputFile, fullPath); // a snapshot: background jobs may still append to the original
+			}
+			try {
+				unlinkSync(run.outputFile);
+			} catch {}
+			output = truncateMiddle(output, MAX_OUTPUT_CHARS, fullPath).text;
+			const notes: string[] = [];
+			if (run.aborted) notes.push("[command aborted]");
+			else if (run.timedOut)
+				notes.push(
+					budgetNote
+						? `[timed out after ${formatSeconds(timeoutS)}: the time budget capped this command; do not retry with a larger timeout. Use current evidence and write the required output or answer.]`
+						: `[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or in the background (nohup CMD > /tmp/NAME.log 2>&1 &) and check the log.]`,
+				);
+			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
+			if (budgetNote && !run.timedOut) notes.push(budgetNote);
+			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
+			const body = output.trim() === "" ? "(no output)" : output.replace(/\n+$/, "");
+			const text = notes.length ? `${body}\n${notes.join(" ")}` : body;
+			const structuredContent =
+				run.aborted || run.timedOut
+					? undefined
+					: {
+							output: rawOutput,
+							truncated,
+							...(truncated && fullPath ? { full_output_path: fullPath } : {}),
+							exit_code: run.exitCode ?? -1,
+							wall_time_seconds: Math.round(run.seconds * 10) / 10,
+						};
+			return {
+				content: [{ type: "text" as const, text }],
+				details: { exitCode: run.exitCode, timedOut: run.timedOut, seconds: run.seconds, fullOutputPath: fullPath },
+				isError: run.aborted || run.timedOut || run.exitCode !== 0,
+				...(structuredContent ? { structuredContent } : {}),
+			};
+		},
+	};
+}
+
+function readTool(cwd: string) {
+	const base = createReadToolDefinition(cwd);
+	return {
+		...base,
+		description:
+			"Read a text file (up to 2000 lines or 50KB per call; use offset/limit for more) or an image (jpg, png, gif, webp, bmp), which is returned with its path.",
+		prepareArguments: (args: unknown) =>
+			requireArgs("read", alias(args, { ...PATH_ALIASES, start_line: "offset", line: "offset", lines: "limit", max_lines: "limit" }), { path: "string", offset: "first line, 1-based", limit: "number of lines" }, ["path"]),
+		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
+			const result = await base.execute(id, params, abort, onUpdate, ctx);
+			const content = result.content.map((block: any) =>
+				block.type === "text" && block.text.startsWith("Read image file [")
+					? { ...block, text: block.text.replace(/^Read image file \[/, `Image ${params.path} [`) }
+					: block,
+			);
+			return { ...result, content };
+		},
+	};
+}
+
+const editSchema = Type.Object({
+	path: Type.String(),
+	edits: Type.Array(Type.Object({ oldText: Type.String(), newText: Type.String() })),
+});
+
+function editTool(cwd: string) {
+	const base = createEditToolDefinition(cwd);
+	return {
+		...base,
+		parameters: editSchema,
+		description:
+			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the changed lines.",
+		prepareArguments: (args: unknown) => {
+			let out = alias(args, PATH_ALIASES) as Record<string, any>;
+			out = alias(out, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }) as Record<string, any>;
+			if (Array.isArray(out?.edits))
+				out.edits = out.edits.map((e: unknown) => alias(e, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }));
+			const prepared = base.prepareArguments ? base.prepareArguments(out) : out;
+			return requireArgs("edit", prepared, { path: "string", edits: "list of {oldText, newText}" }, ["path", "edits"]);
+		},
+		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
+			const result: any = await base.execute(id, params, abort, onUpdate, ctx);
+			const diff: string = result.details?.diff ?? "";
+			let snippet = diff.length > EDIT_SNIPPET_CHARS ? `${diff.slice(0, EDIT_SNIPPET_CHARS)}\n[... diff cut; read the file to see the rest]` : diff;
+			snippet = snippet ? `\n${snippet}` : "";
+			const n = params.edits?.length ?? 1;
+			return { ...result, content: [{ type: "text", text: `Edited ${params.path} (${n} replacement${n === 1 ? "" : "s"}). Changed lines (- old, + new):${snippet}` }] };
+		},
+	};
+}
+
+function writeTool(cwd: string) {
+	const base = createWriteToolDefinition(cwd);
+	return {
+		...base,
+		prepareArguments: (args: unknown) =>
+			requireArgs("write", alias(args, { ...PATH_ALIASES, contents: "content", text: "content", data: "content" }), { path: "string", content: "string" }, ["path", "content"]),
+		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
+			const result: any = await base.execute(id, params, abort, onUpdate, ctx);
+			const content: string = params.content ?? "";
+			const lines = countLines(content);
+			return { ...result, content: [{ type: "text", text: `Wrote ${params.path} (${lines} line${lines === 1 ? "" : "s"}, ${Buffer.byteLength(content)} bytes).` }] };
+		},
+	};
+}
+
+export default function planD(pi: ExtensionAPI) {
+	if (process.env.SWEET_PLAN_D === "0") return;
+	if (typeof pi?.registerTool !== "function") return;
+	const cwd = process.cwd();
+	pi.registerTool(bashTool() as any);
+	pi.registerTool(readTool(cwd) as any);
+	pi.registerTool(editTool(cwd) as any);
+	pi.registerTool(writeTool(cwd) as any);
+	if (typeof pi?.on === "function") {
+		try {
+			pi.on("before_agent_start", (event: any) => {
+				resetBudgetClock();
+				const sections = event?.systemPromptOptions?.sections;
+				if (!sections) return;
+				sections.sweet_plan_d = PLAN_D_GUIDANCE;
+			});
+		} catch {
+			// A Pi without prompt sections must not break the session.
+		}
+	}
+}

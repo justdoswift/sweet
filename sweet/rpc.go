@@ -21,7 +21,7 @@ import (
 // Version is sweet's own version, independent of both Gexi and the Pi it
 // runs on. Sweet releases bump this and update themselves from the sweet
 // repository's release feed.
-const Version = "0.0.3"
+const Version = "0.0.4"
 
 // Config describes how to start the Pi process behind a Client.
 type Config struct {
@@ -69,10 +69,17 @@ type Record struct {
 	// extension UI request.
 	Message json.RawMessage `json:"message,omitempty"`
 	// tool_execution_start, tool_execution_update, tool_execution_end
-	ToolCallID string          `json:"toolCallId,omitempty"`
-	ToolName   string          `json:"toolName,omitempty"`
-	Args       json.RawMessage `json:"args,omitempty"`
-	IsError    bool            `json:"isError,omitempty"`
+	ToolCallID       string          `json:"toolCallId,omitempty"`
+	ParentToolCallID string          `json:"parentToolCallId,omitempty"`
+	ToolName         string          `json:"toolName,omitempty"`
+	Args             json.RawMessage `json:"args,omitempty"`
+	PartialResult    json.RawMessage `json:"partialResult,omitempty"`
+	Result           json.RawMessage `json:"result,omitempty"`
+	DurationMs       int64           `json:"durationMs,omitempty"`
+	IsError          bool            `json:"isError,omitempty"`
+	// Raw is the original JSONL line, kept so trace logs record every field
+	// Pi sent rather than only the ones this struct knows about.
+	Raw json.RawMessage `json:"-"`
 	// agent_settled
 	Aborted bool `json:"aborted,omitempty"`
 
@@ -173,6 +180,7 @@ func (c *Client) handle(line []byte) {
 	if err := json.Unmarshal(line, &rec); err != nil {
 		return
 	}
+	rec.Raw = append(json.RawMessage(nil), line...)
 	if rec.Type == "response" {
 		c.pendingMu.Lock()
 		ch, ok := c.pending[rec.ID]

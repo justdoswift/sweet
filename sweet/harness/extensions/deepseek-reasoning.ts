@@ -2,11 +2,12 @@
 // harness replays old reasoning_content back to them: the model sees its own
 // earlier deliberation as the immediate prefix and keeps going. Pi echoes
 // every assistant thinking block when the endpoint is not in its built-in
-// DeepSeek catalog (a local gateway such as magpie, for one), and it
-// forwards the "max" effort unchanged. This extension removes the replayed
-// reasoning from history and caps the effort, for DeepSeek models only.
+// DeepSeek catalog (a local gateway such as magpie, for one). This extension
+// removes the replayed reasoning from history, for DeepSeek models only.
+// Thinking effort is left as the session or subagent requested: DeepSeek's
+// off/low/high/max tiers all work through the gateway, and max is reserved
+// for important or complex work.
 const REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text"];
-const MAX_EFFORT = "high";
 
 function isDeepSeek(payload: any): boolean {
 	const model = String(payload?.model ?? "");
@@ -29,10 +30,6 @@ export default function (pi: any) {
 					changed = true;
 				}
 			}
-		}
-		if (payload.reasoning_effort === "max" || payload.reasoning_effort === "xhigh") {
-			payload.reasoning_effort = MAX_EFFORT;
-			changed = true;
 		}
 		if (changed) return payload;
 	});

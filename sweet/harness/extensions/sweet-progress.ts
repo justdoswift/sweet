@@ -1,0 +1,125 @@
+// Written by gexi. Sweet's progress-narration and time-budget contract.
+//
+// The user watches a terminal transcript and may steer or stop the run at any
+// time. A model that fires batch after batch of tool calls in silence leaves
+// the user unable to tell whether it is on track until the whole turn is over.
+// Two layers keep the transcript readable:
+//   1. a system-prompt section asking for a 1-3 sentence update after every
+//      tool batch (what ran, what it found, what is next or where it is stuck);
+//   2. a trailing reminder on the request that follows tool results, because
+//      models otherwise drift back to silent tool-call chains.
+//
+// The same extension enforces a time budget when SWEET_TIME_BUDGET_SEC is set
+// (the Harbor adapter passes the task's agent timeout): the model is told its
+// budget up front, receives one reminder at 50%, 75% and 90% elapsed, and is
+// told explicitly when to stop instead of chasing one more deeper check.
+const PROGRESS_GUIDANCE = [
+	"## Keeping the user oriented",
+	"",
+	"The user watches a terminal transcript and may steer or stop you at any time. Keep them oriented while you work:",
+	"- After each batch of tool calls, and before your next batch or final answer, write a short update (1-3 sentences) in the user's language: (1) what you ran or checked, (2) what you found or concluded, (3) what you will do next, or where you are blocked.",
+	"- Keep updates concrete: name files, commands, and findings. Do not paste raw tool output or restate the whole plan.",
+	"- Before starting a long-running command or subagent batch, say what you are about to run and why.",
+	"- If evidence contradicts your plan, say so and adjust instead of silently continuing down a wrong path.",
+	"- One update per tool batch is the right rhythm; skip narrating trivial single reads whose next step is obvious.",
+].join("\n");
+
+const STOPPING_GUIDANCE = [
+	"## Time budget and stopping",
+	"",
+	"- Work in proportion to the task. Take the simplest direct route that can succeed; do not install or download heavy tools (engines, models, large packages) unless the task clearly requires them.",
+	"- Time-box expensive exploration or computation: keep any single search or benchmark run short (roughly 60 seconds or less), and do not chain progressively deeper runs once you already have a clear answer.",
+	"- Stop as soon as the required answer is correct and verified once, or the requested file exists and the relevant tests pass. Write the result and give your final answer instead of running one more deeper check, extra polish, or an unrequested hardening pass.",
+	"- Verify each important claim at most once. Do not re-run equivalent checks or repeat tests that already passed.",
+	"- If a time limit is given, reserve the final 20% for writing the required output and summarizing. If you are blocked or close to the limit, deliver the best current result and state plainly what is missing.",
+].join("\n");
+
+const PROGRESS_REMINDER =
+	"Progress check: you just received tool results. Start your reply with 1-2 concise sentences in the user's language saying what you ran or checked, what you found or concluded, and what is next (or where you are blocked). Then continue with any tool calls or your final answer.";
+
+const TIME_BUDGET_ENV = "SWEET_TIME_BUDGET_SEC";
+
+function budgetSeconds(): number {
+	const raw = Number(process.env[TIME_BUDGET_ENV] ?? "");
+	return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+function timeBudgetGuidance(seconds: number): string {
+	const budget = Math.round(seconds);
+	return [
+		"## Time budget",
+		"",
+		`You have about ${budget} seconds for this task. Plan so the required output and final answer are written well before that limit; reserve roughly the last 20% for that.`,
+	].join("\n");
+}
+
+function timeReminder(elapsed: number, budget: number, pct: number): string {
+	const used = Math.round(elapsed);
+	const total = Math.round(budget);
+	if (pct >= 0.9) {
+		return `Time check: about ${used}s of your ${total}s budget has elapsed (${Math.round(pct * 100)}%). Stop exploring now and deliver your best current result immediately, even if incomplete; write the required output or answer first, then state what remains.`;
+	}
+	if (pct >= 0.75) {
+		return `Time check: about ${used}s of your ${total}s budget has elapsed (${Math.round(pct * 100)}%). Wrap up now: finish the current step, write the required output or answer, and summarize. Do not start new searches, downloads, or extra verification.`;
+	}
+	return `Time check: about ${used}s of your ${total}s budget has elapsed (${Math.round(pct * 100)}%). Start converging: keep only steps that directly produce or verify the required answer or output.`;
+}
+
+export default function (pi: any) {
+	if (typeof pi?.on !== "function") return;
+	let budget = budgetSeconds();
+	let startedAt = Date.now();
+	const sentThresholds = new Set<number>();
+	const thresholds = [0.5, 0.75, 0.9];
+
+	try {
+		pi.on("before_agent_start", (event: any) => {
+			budget = budgetSeconds();
+			startedAt = Date.now();
+			sentThresholds.clear();
+			const sections = event?.systemPromptOptions?.sections;
+			if (!sections) return;
+			sections.sweet_progress = PROGRESS_GUIDANCE + "\n\n" + STOPPING_GUIDANCE;
+			if (budget > 0) sections.sweet_time_budget = timeBudgetGuidance(budget);
+		});
+	} catch {
+		// A Pi without prompt sections must not break the session.
+	}
+
+	try {
+		pi.on("before_provider_request", (event: any) => {
+			const payload = event?.payload;
+			const messages = Array.isArray(payload?.messages) ? payload.messages : [];
+			if (messages.length === 0) return;
+			const reminders: string[] = [];
+			const last = messages[messages.length - 1];
+			// OpenAI-style chat payloads: tool results arrive as role "tool".
+			// Other provider shapes are left untouched for the progress note.
+			if (last && last.role === "tool") {
+				reminders.push(PROGRESS_REMINDER);
+			}
+			if (budget > 0) {
+				const elapsed = (Date.now() - startedAt) / 1000;
+				const pct = elapsed / budget;
+				let crossed: number | null = null;
+				for (const t of thresholds) {
+					if (pct >= t && !sentThresholds.has(t)) crossed = t;
+				}
+				if (crossed !== null) {
+					for (const t of thresholds) {
+						if (pct >= t) sentThresholds.add(t);
+					}
+					reminders.push(timeReminder(elapsed, budget, crossed));
+				}
+			}
+			if (reminders.length === 0) return;
+			payload.messages = [
+				...messages,
+				{ role: "system", content: reminders.join("\n\n") },
+			];
+			return payload;
+		});
+	} catch {
+		// A Pi without provider-request hooks must not break the session.
+	}
+}

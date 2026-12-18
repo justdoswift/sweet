@@ -38,6 +38,8 @@ func main() {
 	piPath := fs.String("pi", "", "pi executable (default: SWEET_PI, the pi next to sweet, then PATH)")
 	dir := fs.String("cwd", "", "working directory")
 	noHarness := fs.Bool("no-harness", false, "start pi without the sweet harness extensions")
+	fusion := fs.Bool("fusion", false, "start in Fusion orchestrator mode (lead plans and delegates to helper subagents)")
+	planD := fs.Bool("plan-d", true, "use Plan D tool layer (default; set --plan-d=false for the original tools)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -70,7 +72,8 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
-	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: withoutGexiEventsEnv(os.Environ())})
+	env := withFusionEnv(withPlanDEnv(withoutGexiEventsEnv(os.Environ()), *planD), *fusion)
+	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: env})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sweet:", err)
 		os.Exit(1)
@@ -80,11 +83,43 @@ func main() {
 	if prompt := strings.TrimSpace(strings.Join(fs.Args(), " ")); prompt != "" {
 		code = runOnce(client, prompt)
 	} else {
-		code = runREPL(client)
+		code = runREPL(client, *fusion)
 		printResumeHint(client)
 	}
 	_ = client.Close()
 	os.Exit(code)
+}
+
+// withFusionEnv sets SWEET_FUSION for the Pi child according to --fusion,
+// replacing any inherited value so the flag is the single source of truth.
+func withFusionEnv(env []string, on bool) []string {
+	out := withoutEnv(env, "SWEET_FUSION")
+	if on {
+		out = append(out, "SWEET_FUSION=1")
+	}
+	return out
+}
+
+// withPlanDEnv sets SWEET_PLAN_D for the Pi child according to --plan-d.
+// Plan D is the default, so disabling it writes an explicit 0.
+func withPlanDEnv(env []string, on bool) []string {
+	out := withoutEnv(env, "SWEET_PLAN_D")
+	if on {
+		return append(out, "SWEET_PLAN_D=1")
+	}
+	return append(out, "SWEET_PLAN_D=0")
+}
+
+func withoutEnv(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // printResumeHint prints how to come back to this conversation after Sweet
@@ -152,7 +187,8 @@ func piBeside(dir string) string {
 // turnState is what the printer remembers across the events of one run: a
 // streamed line with no newline yet, so the next block starts on its own.
 type turnState struct {
-	mid bool
+	mid   bool
+	trace *sessionTrace
 }
 
 func (s *turnState) newline() {
@@ -165,6 +201,7 @@ func (s *turnState) newline() {
 // handleEvent prints one record from Pi and reports whether the run has
 // settled, which is when Pi will not continue on its own.
 func handleEvent(client *sweet.Client, ev sweet.Record, s *turnState) bool {
+	s.trace.event(ev)
 	switch ev.Type {
 	case "message_update":
 		if a := ev.AssistantMessageEvent; a != nil && a.Type == "text_delta" && a.Delta != "" {
@@ -185,10 +222,19 @@ func handleEvent(client *sweet.Client, ev sweet.Record, s *turnState) bool {
 			}
 		}
 	case "tool_execution_start":
+		if ev.ParentToolCallID != "" {
+			break
+		}
 		s.newline()
-		fmt.Printf("⏺ %s %s\n", ev.ToolName, briefArgs(ev.Args))
+		args := briefArgs(ev.Args)
+		if ev.ToolName == "subagent" {
+			var call toolCall
+			startSubagentCall(&call, ev.Args)
+			args = call.args
+		}
+		fmt.Printf("⏺ %s %s\n", ev.ToolName, args)
 	case "tool_execution_end":
-		if ev.IsError {
+		if ev.IsError && ev.ParentToolCallID == "" {
 			s.newline()
 			fmt.Printf("  ✗ %s\n", ev.ToolName)
 		}
@@ -234,10 +280,19 @@ func briefArgs(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return ""
 	}
-	for _, key := range []string{"command", "path", "file_path", "pattern", "query"} {
+	if v, ok := args["agent"].(string); ok && v != "" {
+		if task, ok := args["task"].(string); ok && task != "" {
+			return truncate(oneLine(v+": "+task), 100)
+		}
+		return truncate(oneLine(v), 100)
+	}
+	for _, key := range []string{"command", "path", "file_path", "pattern", "query", "url"} {
 		if v, ok := args[key].(string); ok && v != "" {
 			return truncate(oneLine(v), 100)
 		}
+	}
+	if code, ok := args["code"].(string); ok && code != "" {
+		return truncate(oneLine(codemodeHint(code)), 100)
 	}
 	data, _ := json.Marshal(args)
 	return truncate(oneLine(string(data)), 100)
@@ -269,7 +324,9 @@ func runOnce(client *sweet.Client, prompt string) int {
 		fmt.Fprintln(os.Stderr, "sweet:", responseError(resp))
 		return 1
 	}
-	s := &turnState{}
+	s := &turnState{trace: newSessionTrace("once")}
+	defer s.trace.close()
+	s.trace.note("user_prompt", map[string]any{"text": prompt, "images": 0})
 	for {
 		select {
 		case ev := <-client.Events():
@@ -292,9 +349,9 @@ func responseError(resp sweet.Record) string {
 
 // runREPL picks the interactive front end: the Amp-style terminal UI on a
 // terminal, and a plain line loop when input is piped.
-func runREPL(client *sweet.Client) int {
+func runREPL(client *sweet.Client, fusion bool) int {
 	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
-		return runTUI(client)
+		return runTUI(client, fusion)
 	}
 	return runPlainREPL(client)
 }
@@ -316,7 +373,8 @@ func runPlainREPL(client *sweet.Client) int {
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
 
-	s := &turnState{}
+	s := &turnState{trace: newSessionTrace("repl")}
+	defer s.trace.close()
 	busy := false
 	prompt := func() { fmt.Print("› ") }
 	prompt()
@@ -356,6 +414,11 @@ func runPlainREPL(client *sweet.Client) int {
 				fmt.Fprintln(os.Stderr, "sweet:", responseError(resp))
 				prompt()
 				continue
+			}
+			if busy {
+				s.trace.note("user_steer", map[string]any{"text": text})
+			} else {
+				s.trace.note("user_prompt", map[string]any{"text": text, "images": 0})
 			}
 			busy = true
 		case ev := <-client.Events():
