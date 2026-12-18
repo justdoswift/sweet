@@ -26,14 +26,14 @@ func hasSpan(lines []Line, text, style string) bool {
 
 func TestRenderMarkdownInlineStyles(t *testing.T) {
 	lines := RenderMarkdown("# Title\n\nHello **bold** and `code` and *em*.", 80)
-	if !hasSpan(lines, "Title", "1;4") {
-		t.Fatalf("heading is not bold+underlined: %+v", lines)
+	if !hasSpan(lines, "Title", "1;4;36") {
+		t.Fatalf("heading is not bold+underlined+colored: %+v", lines)
 	}
 	if !hasSpan(lines, "bold", "1") {
 		t.Fatalf("strong is not bold: %+v", lines)
 	}
-	if !hasSpan(lines, "code", "1") {
-		t.Fatalf("inline code is not styled bold: %+v", lines)
+	if !hasSpan(lines, "code", "1;33") {
+		t.Fatalf("inline code is not highlighted: %+v", lines)
 	}
 	if !hasSpan(lines, "em", "3") {
 		t.Fatalf("emphasis is not italic: %+v", lines)
@@ -43,16 +43,16 @@ func TestRenderMarkdownInlineStyles(t *testing.T) {
 func TestRenderMarkdownCodeBlockAndList(t *testing.T) {
 	src := "Run:\n\n```go\nfmt.Println(\"hi\")\n```\n\n- one\n- two"
 	lines := RenderMarkdown(src, 60)
-	dimCode := false
+	coloredCode := false
 	for _, l := range lines {
 		for _, s := range l {
-			if s.Style == "2" && strings.Contains(s.Text, "fmt.Println") {
-				dimCode = true
+			if s.Style == "33" && strings.Contains(s.Text, "fmt.Println") {
+				coloredCode = true
 			}
 		}
 	}
-	if !dimCode {
-		t.Fatalf("code block is not dim: %+v", lines)
+	if !coloredCode {
+		t.Fatalf("code block is not highlighted: %+v", lines)
 	}
 	var text []string
 	for _, l := range lines {
@@ -69,6 +69,24 @@ func TestRenderMarkdownCodeBlockAndList(t *testing.T) {
 
 // CJK text takes two cells per character, so a line of ten characters at
 // width 20 fits exactly and at width 19 has to wrap.
+func TestRenderMarkdownColorHighlights(t *testing.T) {
+	src := "## 标题\n\n用 `code` 和 [link](https://example.com)。\n\n- item\n\n| Head |\n|---|\n| cell |\n\n```go\nfmt.Println(1)\n```"
+	lines := RenderMarkdown(src, 80)
+	for _, check := range []struct{ text, style string }{
+		{"标题", "1;36"},
+		{"code", "1;33"},
+		{"link", "4;34"},
+		{" (https://example.com)", "2;34"},
+		{"• ", "36"},
+		{"Head", "1;36"},
+		{"fmt.Println(1)", "33"},
+	} {
+		if !hasSpan(lines, check.text, check.style) {
+			t.Errorf("missing highlight %q style %q in %+v", check.text, check.style, lines)
+		}
+	}
+}
+
 func TestRenderMarkdownWrapsWideText(t *testing.T) {
 	lines := RenderMarkdown("一二三四五六七八九十", 19)
 	if len(lines) < 2 {

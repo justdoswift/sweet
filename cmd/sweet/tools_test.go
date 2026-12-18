@@ -346,7 +346,7 @@ func TestWithPlanVariantEnvReplacesInheritedValue(t *testing.T) {
 // TestFusionLabelShownInInputBox: Fusion mode is visible next to the model.
 func TestFusionLabelShownInInputBox(t *testing.T) {
 	tui := &tui{width: 100, height: 20, model: "DeepSeek V4.1 Flash", fusion: true}
-	footer := strings.Join(frameSegments(tui.frame())[tui.height-1], "")
+	footer := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
 	if !strings.Contains(footer, "DeepSeek V4.1 Flash · Fusion") {
 		t.Errorf("footer = %q, want Fusion label", footer)
 	}
