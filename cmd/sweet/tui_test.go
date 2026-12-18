@@ -398,18 +398,25 @@ func TestMouseClickTogglesPinnedTools(t *testing.T) {
 	}
 
 	tui := &tui{toolRows: map[int]bool{28: true}, width: 100}
-	tui.onKey(ev)
+	click := func(x, y int) {
+		tui.onKey(keyEvent{kind: keyMouse, button: 0, x: x, y: y})
+		tui.onKey(keyEvent{kind: keyMouse, button: 0, x: x, y: y, release: true})
+	}
+	click(12, 28)
 	if !tui.expandTools {
 		t.Fatal("clicking the summary line did not expand the group")
 	}
 	// A click elsewhere leaves it alone.
-	tui.onKey(keyEvent{kind: keyMouse, button: 0, x: 5, y: 10})
+	click(5, 10)
 	if !tui.expandTools {
 		t.Fatal("a click outside the summary collapsed the group")
 	}
-	tui.onKey(ev)
+	click(12, 28)
 	if tui.expandTools {
-		t.Fatal("clicking the summary again did not collapse the group")
+		t.Fatal("clicking the summary again did not collapse it")
+	}
+	if drag, ok := mouseEvent("<32;12;28M"); !ok || drag.button != 32 || drag.release {
+		t.Fatalf("drag mouseEvent = %+v, %v", drag, ok)
 	}
 	// Wheel down scrolls the transcript up and never below zero.
 	tui.onKey(keyEvent{kind: keyMouse, button: 65, y: 5})
@@ -419,6 +426,91 @@ func TestMouseClickTogglesPinnedTools(t *testing.T) {
 	tui.onKey(keyEvent{kind: keyMouse, button: 64, y: 5})
 	if tui.scroll != 3 {
 		t.Fatalf("scroll = %d, want 3", tui.scroll)
+	}
+}
+
+// TestMouseDragSelectsAndCopiesText: dragging across a painted row selects
+// the text, highlights it, and copies it on release without clicking through
+// to a tool row or the model picker; the next key clears the selection.
+func TestMouseDragSelectsAndCopiesText(t *testing.T) {
+	old := writeClipboard
+	var copied string
+	writeClipboard = func(s string) error { copied = s; return nil }
+	defer func() { writeClipboard = old }()
+
+	tui := &tui{width: 80, height: 16, items: []item{{kind: itemAssistant, text: "hello world"}}}
+	tui.frame()
+	row := 0
+	for y := 1; y < len(tui.screen); y++ {
+		if strings.Contains(lineText(tui.screen[y]), "hello world") {
+			row = y
+			break
+		}
+	}
+	if row == 0 {
+		t.Fatal("transcript row not found in painted screen")
+	}
+	line := lineText(tui.screen[row])
+	start := strings.Index(line, "hello world")
+	x1, x2 := start+1, start+len("hello world")
+	tui.onKey(keyEvent{kind: keyMouse, button: 0, x: x1, y: row})
+	tui.onKey(keyEvent{kind: keyMouse, button: 32, x: x2, y: row})
+	tui.frame()
+	foundReverse := false
+	for _, sp := range tui.screen[row] {
+		if strings.Contains(sp.Text, "hello world") && strings.Contains(";"+sp.Style+";", ";7;") {
+			foundReverse = true
+		}
+	}
+	if !foundReverse {
+		t.Fatalf("dragged selection is not highlighted: %+v", tui.screen[row])
+	}
+	if copied != "" {
+		t.Fatalf("copied before release: %q", copied)
+	}
+	tui.onKey(keyEvent{kind: keyMouse, button: 0, x: x2, y: row, release: true})
+	if copied != "hello world" {
+		t.Fatalf("copied %q, want %q", copied, "hello world")
+	}
+	if tui.statusOverride != "Copied" || !tui.selActive {
+		t.Fatalf("after copy status=%q selActive=%v", tui.statusOverride, tui.selActive)
+	}
+	tui.onKey(keyEvent{kind: keyRune, r: 'x'})
+	if tui.selActive || tui.statusOverride != "" {
+		t.Fatalf("typed key did not clear selection: active=%v status=%q", tui.selActive, tui.statusOverride)
+	}
+}
+
+// TestMouseDragSelectionSpansRows: dragging bottom-right to top-left still
+// copies in reading order, with newlines between painted rows.
+func TestMouseDragSelectionSpansRows(t *testing.T) {
+	old := writeClipboard
+	var copied string
+	writeClipboard = func(s string) error { copied = s; return nil }
+	defer func() { writeClipboard = old }()
+
+	tui := &tui{width: 80, height: 16, items: []item{{kind: itemAssistant, text: "alpha beta  \nsecond line"}}}
+	tui.frame()
+	row1, row2 := 0, 0
+	for y := 1; y < len(tui.screen); y++ {
+		text := lineText(tui.screen[y])
+		if strings.Contains(text, "alpha beta") {
+			row1 = y
+		}
+		if strings.Contains(text, "second line") {
+			row2 = y
+		}
+	}
+	if row1 == 0 || row2 == 0 || row2 <= row1 {
+		t.Fatalf("rows not painted as expected: row1=%d row2=%d screen=%v", row1, row2, tui.screen)
+	}
+	x1 := strings.Index(lineText(tui.screen[row1]), "alpha beta") + 1
+	x2 := strings.Index(lineText(tui.screen[row2]), "second line") + len("second line")
+	tui.onKey(keyEvent{kind: keyMouse, button: 0, x: x2, y: row2})
+	tui.onKey(keyEvent{kind: keyMouse, button: 32, x: x1, y: row1})
+	tui.onKey(keyEvent{kind: keyMouse, button: 0, x: x1, y: row1, release: true})
+	if want := "alpha beta\nsecond line"; copied != want {
+		t.Fatalf("copied %q, want %q", copied, want)
 	}
 }
 

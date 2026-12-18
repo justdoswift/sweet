@@ -119,6 +119,9 @@ type keyEvent struct {
 	release bool
 }
 
+// cellPos is a 1-based terminal cell, as mouse reports use.
+type cellPos struct{ x, y int }
+
 type cmdResult struct {
 	kind string
 	resp sweet.Record
@@ -225,9 +228,18 @@ type tui struct {
 	scroll         int
 
 	expandTools bool
-	toolRows    map[int]bool // screen rows that hold a tool group's summary
-	modelHit    struct{ row, x1, x2 int }
-	picker      modelPicker
+
+	// Drag selection over the painted screen; dragging copies on release.
+	selecting bool
+	selActive bool
+	selMoved  bool
+	selStart  cellPos
+	selEnd    cellPos
+	screen    []sweet.Line // rows from the last frame, kept for copying
+
+	toolRows map[int]bool // screen rows that hold a tool group's summary
+	modelHit struct{ row, x1, x2 int }
+	picker   modelPicker
 
 	pickerModelRows  map[int]int
 	pickerEffortRow  int
@@ -275,8 +287,8 @@ func runTUI(client *sweet.Client, fusion bool) int {
 
 	// SGR mouse reporting: clicks toggle the pinned tool group and the wheel
 	// scrolls the transcript.
-	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1000h\x1b[?1006h\x1b[?2004h")
-	defer fmt.Print("\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1002h\x1b[?1006h\x1b[?2004h")
+	defer fmt.Print("\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l")
 	t.size()
 	t.draw()
 	ticker := time.NewTicker(time.Second)
@@ -607,6 +619,10 @@ func escapeKey(seq string) (keyKind, bool) {
 }
 
 func (t *tui) onKey(k keyEvent) {
+	if k.kind != keyMouse {
+		t.clearSelection()
+		t.clearCopiedNotice()
+	}
 	if t.picker.open && k.kind != keyMouse {
 		t.onPickerKey(k)
 		return
@@ -975,13 +991,14 @@ func (t *tui) chooseModel() {
 	}
 }
 
-// onMouse toggles the pinned tool group when its summary line is clicked, and
-// scrolls the transcript with the wheel.
+// onMouse handles clicks, wheel scrolling, and drag-selection over the
+// painted screen. Releasing a drag copies the selected text immediately, as
+// Amp does; a plain click still toggles tools or opens the model picker.
 func (t *tui) onMouse(k keyEvent) {
-	if k.release {
-		return
-	}
 	if t.picker.open {
+		if k.release {
+			return
+		}
 		list := t.filteredModels()
 		switch k.button {
 		case 64:
@@ -1014,24 +1031,208 @@ func (t *tui) onMouse(k keyEvent) {
 		}
 		return
 	}
+	if k.release {
+		t.finishSelection()
+		return
+	}
 	switch k.button {
 	case 64:
+		t.clearSelection()
+		t.clearCopiedNotice()
 		t.scroll += 3
 		return
 	case 65:
+		t.clearSelection()
+		t.clearCopiedNotice()
 		if t.scroll -= 3; t.scroll < 0 {
 			t.scroll = 0
 		}
 		return
-	case 0:
-		if t.modelHit.row == k.y && k.x >= t.modelHit.x1 && k.x <= t.modelHit.x2 {
-			t.openPicker()
+	}
+	// SGR motion reports set bit 32; left-button (0) drag extends the range.
+	if k.button&32 != 0 {
+		if t.selecting && k.button&3 == 0 {
+			p := cellPos{x: k.x, y: k.y}
+			if p != t.selEnd {
+				t.selEnd = p
+				t.selMoved = true
+				t.selActive = true
+			}
+		}
+		return
+	}
+	if k.button != 0 {
+		return
+	}
+	t.clearSelection()
+	t.clearCopiedNotice()
+	t.selecting = true
+	t.selStart = cellPos{x: k.x, y: k.y}
+	t.selEnd = t.selStart
+}
+
+func (t *tui) clearSelection() {
+	t.selecting = false
+	t.selActive = false
+	t.selMoved = false
+	t.selStart, t.selEnd = cellPos{}, cellPos{}
+}
+
+func (t *tui) clearCopiedNotice() {
+	if t.statusOverride == "Copied" || t.statusOverride == "Copy failed" {
+		t.statusOverride = ""
+	}
+}
+
+func (t *tui) clickAt(p cellPos) {
+	if t.modelHit.row == p.y && p.x >= t.modelHit.x1 && p.x <= t.modelHit.x2 {
+		t.openPicker()
+		return
+	}
+	if t.toolRows[p.y] {
+		t.expandTools = !t.expandTools
+	}
+}
+
+func (t *tui) finishSelection() {
+	if !t.selecting {
+		return
+	}
+	t.selecting = false
+	if t.selMoved {
+		text := t.selectionText()
+		if strings.TrimSpace(text) != "" {
+			if err := writeClipboard(text); err != nil {
+				t.statusOverride = "Copy failed"
+			} else {
+				t.statusOverride = "Copied"
+			}
+			t.selActive = true
 			return
 		}
-		if t.toolRows[k.y] {
-			t.expandTools = !t.expandTools
+	}
+	start := t.selStart
+	t.clearSelection()
+	t.clickAt(start)
+}
+
+func orderedSelection(a, b cellPos) (cellPos, cellPos) {
+	if a.y > b.y || (a.y == b.y && a.x > b.x) {
+		return b, a
+	}
+	return a, b
+}
+
+// selectionText extracts the plain text under the current drag range. Rows
+// are joined with newlines and trailing blank cells are dropped.
+func (t *tui) selectionText() string {
+	start, end := orderedSelection(t.selStart, t.selEnd)
+	if len(t.screen) == 0 {
+		return ""
+	}
+	if start.y < 1 {
+		start.y = 1
+	}
+	if end.y > len(t.screen)-1 {
+		end.y = len(t.screen) - 1
+	}
+	if start.y > end.y {
+		return ""
+	}
+	var rows []string
+	leftMargin, _ := contentGeometry(t.width)
+	baseFrom := leftMargin + 1
+	for y := start.y; y <= end.y; y++ {
+		from, to := baseFrom, t.width
+		if y == start.y && start.x > from {
+			from = start.x
+		}
+		if y == end.y {
+			to = end.x
+		}
+		var line sweet.Line
+		if y >= 0 && y < len(t.screen) {
+			line = t.screen[y]
+		}
+		rows = append(rows, strings.TrimRight(extractLineCells(line, from, to), " "))
+	}
+	for len(rows) > 0 && strings.TrimSpace(rows[0]) == "" {
+		rows = rows[1:]
+	}
+	for len(rows) > 0 && strings.TrimSpace(rows[len(rows)-1]) == "" {
+		rows = rows[:len(rows)-1]
+	}
+	return strings.Join(rows, "\n")
+}
+
+func extractLineCells(line sweet.Line, from, to int) string {
+	var b strings.Builder
+	col := 1
+	for _, sp := range line {
+		for _, r := range sp.Text {
+			rw := sweet.RuneWidth(r)
+			if rw < 0 {
+				rw = 0
+			}
+			last := col + rw - 1
+			if rw == 0 {
+				last = col
+			}
+			if last >= from && col <= to {
+				b.WriteRune(r)
+			}
+			col += rw
 		}
 	}
+	return b.String()
+}
+
+// highlightSelection paints the selected cell range with reverse video while
+// preserving the existing style of each span.
+func highlightSelection(line sweet.Line, from, to int) sweet.Line {
+	var out sweet.Line
+	var cur strings.Builder
+	curStyle := ""
+	started := false
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, sweet.Span{Text: cur.String(), Style: curStyle})
+			cur.Reset()
+		}
+		started = false
+	}
+	col := 1
+	for _, sp := range line {
+		for _, r := range sp.Text {
+			rw := sweet.RuneWidth(r)
+			if rw < 0 {
+				rw = 0
+			}
+			last := col + rw - 1
+			if rw == 0 {
+				last = col
+			}
+			style := sp.Style
+			if last >= from && col <= to {
+				if style == "" {
+					style = "7"
+				} else if !strings.Contains(";"+style+";", ";7;") {
+					style += ";7"
+				}
+			}
+			if started && style != curStyle {
+				flush()
+			}
+			if !started {
+				curStyle = style
+				started = true
+			}
+			cur.WriteRune(r)
+			col += rw
+		}
+	}
+	flush()
+	return out
 }
 
 func (t *tui) page() int {
@@ -2048,6 +2249,25 @@ func (t *tui) frame() string {
 		spans = append(spans, sweet.Span{Text: string(line)})
 		put(row, boxRow(spans))
 	}
+	if t.selActive {
+		start, end := orderedSelection(t.selStart, t.selEnd)
+		if start != end {
+			for row := start.y; row <= end.y && row <= h; row++ {
+				if row < 1 || len(screen[row]) == 0 {
+					continue
+				}
+				from, to := left+1, t.width
+				if row == start.y && start.x > from {
+					from = start.x
+				}
+				if row == end.y {
+					to = end.x
+				}
+				screen[row] = highlightSelection(screen[row], from, to)
+			}
+		}
+	}
+	t.screen = screen
 	var buf strings.Builder
 	// Hide the cursor and use synchronized output for the whole frame: rapid
 	// wheel redraws then show no wandering cursor or half-painted screen.

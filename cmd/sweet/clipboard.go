@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os/exec"
+	"strings"
 )
 
 // clipboardImagePNG reads the image on the macOS pasteboard as PNG bytes. It
@@ -20,6 +21,14 @@ func clipboardImagePNG() ([]byte, error) {
 		return nil, errors.New("no image on the clipboard")
 	}
 	return bytes.Clone(out), nil
+}
+
+// writeClipboard replaces the macOS pasteboard with text. Tests replace this
+// variable so they never touch the user's real clipboard.
+var writeClipboard = func(text string) error {
+	cmd := exec.Command("pbcopy")
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run()
 }
 
 // clipboardText reads plain text from the macOS pasteboard.
