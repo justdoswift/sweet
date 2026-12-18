@@ -295,6 +295,9 @@ settled:
 		t.Log("Plan D keeps Pi's docs block; Sweet's structured prompt sections cannot remove base sections")
 	}
 	second, _ := json.Marshal(reqs[1])
+	if !strings.Contains(string(second), "Progress check: you just received tool results") {
+		t.Errorf("second request is missing the progress reminder after tool results: %s", string(second)[:min(len(second), 1500)])
+	}
 	if !strings.Contains(string(second), "bType") || !strings.Contains(string(second), "object") {
 		t.Errorf("second request does not show codemode bash as an object: %s", string(second)[:min(len(second), 1500)])
 	}

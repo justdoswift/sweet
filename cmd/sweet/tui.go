@@ -54,8 +54,13 @@ type toolCall struct {
 	subagentMode string
 	subagents    []subagentChild
 	// children are nested tool names invoked through this call (a codemode
-	// script's bash, a workflow's subagent_launch), used for its digest.
+	// script's bash, a workflow's subagent_launch), used for the status line.
 	children []string
+	// ops are the real operations inside this call (a codemode call has its
+	// nested tools; other tools have one op) for the Amp-style summary.
+	// opsLive switches from the parsed codemode script to exact nested events.
+	ops     []toolOp
+	opsLive bool
 }
 
 type item struct {
@@ -188,6 +193,7 @@ type tui struct {
 
 	busy           bool
 	statusOverride string
+	streaming      bool
 	thinkStarted   time.Time // when the current response (user prompt) began; runs through tools until settled
 	now            func() time.Time
 
@@ -1064,6 +1070,7 @@ func (t *tui) send(text string, images []sweet.Image) {
 		reportGexiEvent("turn.start", text, t.sessionID)
 		now := t.clockNow()
 		t.busy = true
+		t.streaming = false
 		t.thinkStarted = now
 		t.thinkText = ""
 		t.thinkingTokens = 0
@@ -1091,6 +1098,7 @@ func (t *tui) onResponse(r cmdResult) {
 	if r.err != nil {
 		if r.kind != "steer" {
 			t.busy = false
+			t.streaming = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.firstTokenAt = time.Time{}
@@ -1101,6 +1109,7 @@ func (t *tui) onResponse(r cmdResult) {
 	if !r.resp.Success {
 		if r.kind != "steer" {
 			t.busy = false
+			t.streaming = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.firstTokenAt = time.Time{}
@@ -1134,6 +1143,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.streamIdx, t.thinkIdx = -1, -1
 			t.thinkText = ""
 			t.thinkingTokens = 0
+			t.streaming = false
 			if t.busy && t.requestStarted.IsZero() {
 				t.requestStarted = t.clockNow()
 				t.firstTokenAt = time.Time{}
@@ -1158,8 +1168,10 @@ func (t *tui) onEvent(ev sweet.Record) {
 				t.thinkIdx = -1
 				t.thinkText = ""
 				t.thinkingTokens = 0
+				t.streaming = false
 			case "thinking_delta":
 				if a.Delta != "" {
+					t.streaming = false
 					t.appendThinking(a.Delta)
 				}
 			case "thinking_end":
@@ -1171,6 +1183,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 				}
 			case "text_delta":
 				if a.Delta != "" {
+					t.streaming = true
 					t.appendDelta(a.Delta)
 				}
 			}
@@ -1190,6 +1203,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		if json.Unmarshal(ev.Message, &msg) != nil || msg.Role != "assistant" {
 			return
 		}
+		t.streaming = false
 		if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
 			t.tokens = msg.Usage.TotalTokens
 		}
@@ -1241,10 +1255,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 	case "tool_execution_start":
 		t.streamIdx, t.thinkIdx = -1, -1
+		t.streaming = false
 		if ev.ParentToolCallID != "" {
 			// Nested calls (codemode's bash, a subagent workflow's launches)
 			// belong to their parent's tool line, not a new transcript group.
-			t.noteNestedTool(ev.ParentToolCallID, ev.ToolName)
+			t.noteNestedTool(ev)
 			t.startNestedTool(ev)
 			return
 		}
@@ -1258,7 +1273,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		call := toolCall{
 			name: ev.ToolName, args: briefArgs(ev.Args), toolID: ev.ToolCallID,
 			running: true, setup: ev.ToolName == "bash" && isSetupCommand(commandFromArgs(ev.Args)),
-			started: now,
+			started: now, ops: opsFromToolArgs(ev.ToolName, ev.Args),
 		}
 		if ev.ToolName == "subagent" {
 			startSubagentCall(&call, ev.Args)
@@ -1357,6 +1372,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.items = append(t.items, item{kind: itemNote, text: turnSummary(d)})
 		}
 		t.busy = false
+		t.streaming = false
 		t.statusOverride = ""
 		t.thinkStarted = time.Time{}
 		t.requestStarted = time.Time{}
@@ -1547,11 +1563,19 @@ func (t *tui) findToolCall(id string) *toolCall {
 }
 
 // noteNestedTool records a tool invoked through parent (codemode's bash, a
-// workflow's subagent_launch) on the parent's line.
-func (t *tui) noteNestedTool(parentID, name string) {
-	if tc := t.findToolCall(parentID); tc != nil && name != "" {
-		tc.children = append(tc.children, name)
+// workflow's subagent_launch) on the parent call and its summary operations.
+// The first nested event replaces the up-front script parse with exact args.
+func (t *tui) noteNestedTool(ev sweet.Record) {
+	tc := t.findToolCall(ev.ParentToolCallID)
+	if tc == nil || ev.ToolName == "" {
+		return
 	}
+	tc.children = append(tc.children, ev.ToolName)
+	if !tc.opsLive {
+		tc.ops = nil
+		tc.opsLive = true
+	}
+	tc.ops = append(tc.ops, opFromArgsJSON(ev.ToolName, ev.Args))
 }
 
 // startNestedTool tracks a nested call's start, name and whether it is setup
@@ -1632,6 +1656,8 @@ func (t *tui) status() string {
 		} else if n > 1 {
 			status = fmt.Sprintf("Subagents %d", n)
 		}
+	} else if t.streaming {
+		status = "Streaming"
 	}
 	if !t.thinkStarted.IsZero() {
 		d := t.clockNow().Sub(t.thinkStarted)
@@ -1645,8 +1671,10 @@ func (t *tui) status() string {
 			status += fmt.Sprintf(" %dm%02ds", secs/60, secs%60)
 		}
 	}
-	if !tools && t.thinkingTokens > 0 {
-		status += " · " + formatCount(t.thinkingTokens) + " tokens"
+	if status == "Thinking" || strings.HasPrefix(status, "Thinking ") {
+		if t.thinkingTokens > 0 {
+			status += " · " + formatCount(t.thinkingTokens) + " tokens"
+		}
 	}
 	return status
 }
@@ -1719,23 +1747,12 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 			return nil
 		}
 		running, failed := 0, 0
-		var firstStart, lastEnd time.Time
 		for _, tool := range it.tools {
 			if tool.running {
 				running++
 			}
 			if tool.err {
 				failed++
-			}
-			if !tool.started.IsZero() && (firstStart.IsZero() || tool.started.Before(firstStart)) {
-				firstStart = tool.started
-			}
-			end := tool.ended
-			if tool.running && end.IsZero() {
-				end = timeNow()
-			}
-			if !end.IsZero() && end.After(lastEnd) {
-				lastEnd = end
 			}
 		}
 		marker, markerStyle := "✓", "32"
@@ -1748,10 +1765,8 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		if failed > 0 {
 			summary += fmt.Sprintf(" (%d failed)", failed)
 		}
-		if !firstStart.IsZero() && lastEnd.After(firstStart) {
-			if ms := lastEnd.Sub(firstStart).Milliseconds(); ms >= 100 {
-				summary += " · " + formatElapsedMs(ms)
-			}
+		if maxSummary := width - 4; maxSummary > 0 {
+			summary = truncateDisplay(summary, maxSummary)
 		}
 		arrow := "▸"
 		if expandTools {
@@ -1762,8 +1777,10 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 			for _, tool := range it.tools {
 				out = append(out, tool.renderExpanded(width)...)
 			}
-		} else if digest := toolGroupDigest(it.tools, width); digest != "" {
-			out = append(out, sweet.Line{{Text: "  ", Style: "2"}, {Text: digest, Style: "2"}})
+		} else if allSubagentTools(it.tools) {
+			if digest := subagentGroupDigest(it.tools, width); digest != "" {
+				out = append(out, sweet.Line{{Text: "  ", Style: "2"}, {Text: digest, Style: "2"}})
+			}
 		}
 		return out
 	case itemNote:
@@ -1773,13 +1790,19 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 }
 
 func (t *tui) draw() {
+	if frame := t.frame(); frame != "" {
+		fmt.Print(frame)
+	}
+}
+
+func (t *tui) frame() string {
 	w, h := t.width, t.height
 	if w <= 0 || h <= 0 {
 		t.size()
 		w, h = t.width, t.height
 	}
 	if w < 24 || h < 6 {
-		return
+		return ""
 	}
 	innerW := w - 4
 	if innerW < 1 {
@@ -1817,9 +1840,6 @@ func (t *tui) draw() {
 		}
 		if t.items[i].kind == itemToolGroup {
 			toolLines = append(toolLines, len(lines))
-			if !t.expandTools && len(rendered) > 1 {
-				toolLines = append(toolLines, len(lines)+1)
-			}
 		}
 		lines = append(lines, rendered...)
 	}
@@ -1849,10 +1869,13 @@ func (t *tui) draw() {
 	}
 
 	var buf strings.Builder
+	// Hide the cursor and use synchronized output for the whole frame: rapid
+	// wheel redraws then show no wandering cursor or half-painted screen.
+	buf.WriteString("\x1b[?25l\x1b[?2026h")
 	for row := 0; row < transH; row++ {
 		buf.WriteString("\x1b[" + strconv.Itoa(row+1) + ";1H\x1b[0m\x1b[K")
 		if idx := start + row; idx >= 0 && idx < total {
-			buf.WriteString(lines[idx].ANSI())
+			buf.WriteString(clipLine(lines[idx], w).ANSI())
 			buf.WriteString("\x1b[0m")
 		}
 	}
@@ -1873,14 +1896,48 @@ func (t *tui) draw() {
 		for i, line := range panel {
 			row := panelTop + i
 			buf.WriteString("\x1b[" + strconv.Itoa(row) + ";1H\x1b[0m\x1b[K")
-			buf.WriteString(line.ANSI())
+			buf.WriteString(clipLine(line, w).ANSI())
 			buf.WriteString("\x1b[0m")
 		}
 	}
 	t.drawBox(&buf, boxTop, w, inputLines)
 	curRow, curCol := inputCursor(inputLines, t.cursor)
-	buf.WriteString("\x1b[" + strconv.Itoa(boxTop+1+len(attachments)+curRow) + ";" + strconv.Itoa(3+curCol) + "H\x1b[?25h")
-	fmt.Print(buf.String())
+	buf.WriteString("\x1b[" + strconv.Itoa(boxTop+1+len(attachments)+curRow) + ";" + strconv.Itoa(3+curCol) + "H\x1b[?25h\x1b[?2026l")
+	return buf.String()
+}
+
+// clipLine keeps a rendered row inside the terminal width. A row that wraps
+// moves the cursor to the next line and, at the bottom, scrolls the whole
+// screen, shifting the input box up.
+func clipLine(line sweet.Line, width int) sweet.Line {
+	if width <= 0 || line.Width() <= width {
+		return line
+	}
+	if width == 1 {
+		return sweet.Line{{Text: "…", Style: "2"}}
+	}
+	limit := width - 1
+	out := make(sweet.Line, 0, len(line)+1)
+	used := 0
+	for _, s := range line {
+		var b strings.Builder
+		for _, r := range s.Text {
+			rw := sweet.RuneWidth(r)
+			if used+rw > limit {
+				if b.Len() > 0 {
+					out = append(out, sweet.Span{Text: b.String(), Style: s.Style})
+				}
+				out = append(out, sweet.Span{Text: "…", Style: "2"})
+				return out
+			}
+			b.WriteRune(r)
+			used += rw
+		}
+		if b.Len() > 0 {
+			out = append(out, sweet.Span{Text: b.String(), Style: s.Style})
+		}
+	}
+	return out
 }
 
 func (t *tui) drawBox(buf *strings.Builder, top, w int, inputLines [][]rune) {
@@ -1953,7 +2010,17 @@ func (t *tui) drawBox(buf *strings.Builder, top, w int, inputLines [][]rune) {
 	}
 
 	// Bottom border: run state on the left, folder and branch on the right.
+	// Keep both sides inside the border: a long cwd plus a status can each fit
+	// alone yet overflow together, which makes the terminal wrap and scroll the
+	// whole input box upward.
 	status := t.status()
+	if status != "" {
+		if maxStatus := inner - 6; maxStatus < 1 {
+			status = ""
+		} else if sweet.DisplayWidth(status) > maxStatus {
+			status = truncateDisplay(status, maxStatus)
+		}
+	}
 	var right []sweet.Span
 	if t.cwd != "" {
 		text := t.cwd
@@ -1973,7 +2040,12 @@ func (t *tui) drawBox(buf *strings.Builder, top, w int, inputLines [][]rune) {
 	}
 	// Inside the corners: a leading dash, then the status label with a space
 	// around it and a dash after it, the folder label the same way, and the
-	// rest as dashes.
+	// rest as dashes. Drop the right label first if both together would
+	// overflow the border.
+	if rightW > 0 && 1+statusW+3+rightW+2 > inner {
+		right = nil
+		rightW = 0
+	}
 	used := 1
 	if statusW > 0 {
 		used += statusW + 3 // " ~ status ─"

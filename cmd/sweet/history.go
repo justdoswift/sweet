@@ -48,7 +48,7 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 			case "image":
 				images++
 			case "toolCall":
-				c := toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID}
+				c := toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID, ops: opsFromToolArgs(b.Name, b.Arguments)}
 				if b.Name == "subagent" {
 					startSubagentCall(&c, b.Arguments)
 				}
@@ -86,10 +86,17 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 			}
 			if len(calls) > 0 {
 				idx := len(t.items)
-				t.items = append(t.items, item{kind: itemToolGroup, tools: calls})
+				baseTool := 0
+				if idx > 0 && t.items[idx-1].kind == itemToolGroup {
+					idx--
+					baseTool = len(t.items[idx].tools)
+					t.items[idx].tools = append(t.items[idx].tools, calls...)
+				} else {
+					t.items = append(t.items, item{kind: itemToolGroup, tools: calls})
+				}
 				for j, c := range calls {
 					if c.toolID != "" {
-						positions[c.toolID] = callPos{idx, j}
+						positions[c.toolID] = callPos{idx, baseTool + j}
 					}
 				}
 			}

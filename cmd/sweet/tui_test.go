@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -95,6 +96,182 @@ func TestDrawBoxFitsWidth(t *testing.T) {
 	}
 }
 
+// TestDrawBoxLongCwdAndStatusStayInsideBorder: the bottom status and cwd each
+// fit on their own, but together they must not overflow the border; otherwise
+// the terminal wraps the line and scrolls the input box upward.
+func TestDrawBoxLongCwdAndStatusStayInsideBorder(t *testing.T) {
+	tui := &tui{
+		width: 80, model: "deepseek v4.1 flash",
+		cwd:    "/Users/gepeng/Library/Application Support/Gexi/worktrees/novelmaker-7203afad/omnislash",
+		branch: "omnislash", busy: true,
+		items: []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true}}}},
+	}
+	var buf strings.Builder
+	tui.drawBox(&buf, 1, 80, [][]rune{[]rune("hello")})
+	bottom := boxRows(buf.String())[3]
+	if got := sweet.DisplayWidth(bottom); got > 80 {
+		t.Errorf("bottom border width = %d, want <= 80: %q", got, bottom)
+	}
+	if !strings.Contains(bottom, "Running bash") {
+		t.Errorf("bottom border lost the status: %q", bottom)
+	}
+	if strings.Contains(bottom, "omnislash") {
+		t.Errorf("bottom border kept the long cwd despite overflow: %q", bottom)
+	}
+}
+
+func TestRestoreHistoryMergesGroupsAndSummarizesLikeAmp(t *testing.T) {
+	mk := func(calls ...[2]string) json.RawMessage {
+		var blocks []map[string]any
+		for i, call := range calls {
+			args, _ := json.Marshal(map[string]string{"code": call[1]})
+			blocks = append(blocks, map[string]any{
+				"type": "toolCall", "id": fmt.Sprintf("c%d", i), "name": call[0], "arguments": json.RawMessage(args),
+			})
+		}
+		b, _ := json.Marshal(map[string]any{"role": "assistant", "content": blocks})
+		return b
+	}
+	msgs := []json.RawMessage{
+		mk([2]string{"codemode", `const r = await tools.bash({command:"go test ./..."}); text(r.output);`}),
+		mk([2]string{"codemode", "const img = await tools.read({path:\"/tmp/shot.png\"}); image(img);"}),
+		mk([2]string{"codemode", "const f = await tools.read({path:\"a.go\"}); text(f);"}),
+		mk([2]string{"codemode", "const code = `line1\nline2\n`;\nconst w = await tools.write({path:\"new.go\", content:code});"}),
+		mk([2]string{"codemode", "const path=\"view.go\";\nconst oldText = `a\nb\nc`;\nconst newText = `a\nB\nc\nd`;\nconst e = await tools.edit({path, edits:[{oldText,newText}]});"}),
+		mk([2]string{"codemode", `const s = await tools.grep({pattern:"foo"});`}),
+		mk([2]string{"codemode", `const f = await tools.fetch({});`}),
+	}
+	tui := &tui{width: 120}
+	tui.restoreHistory(msgs)
+	if len(tui.items) != 1 || tui.items[0].kind != itemToolGroup || len(tui.items[0].tools) != 7 {
+		t.Fatalf("restored items = %+v, want one merged group of 7 calls", tui.items)
+	}
+	lines := tui.items[0].render(120, false)
+	if len(lines) != 1 {
+		t.Fatalf("collapsed history group = %d lines, want 1: %+v", len(lines), lines)
+	}
+	want := "✓ Ran 1 command, explored 1 file and 1 media file, ran 1 search, changed 2 files (+4 -1), ran 1 tool ▸"
+	if got := lineText(lines[0]); got != want {
+		t.Errorf("history summary = %q, want %q", got, want)
+	}
+}
+
+func TestStatusShowsStreamingWhileAnswerStreams(t *testing.T) {
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	now := base
+	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
+	now = base.Add(3 * time.Second)
+	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "Hello"}})
+	if got := tui.status(); got != "Streaming 3s" {
+		t.Fatalf("status while streaming = %q, want Streaming 3s", got)
+	}
+	now = base.Add(4 * time.Second)
+	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "hm"}})
+	if got := tui.status(); !strings.HasPrefix(got, "Thinking 4s") {
+		t.Errorf("status while thinking = %q", got)
+	}
+	now = base.Add(5 * time.Second)
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: json.RawMessage(`{"command":"ls"}`)})
+	if got := tui.status(); got != "Running bash 5s" {
+		t.Errorf("status while running tool = %q", got)
+	}
+	now = base.Add(6 * time.Second)
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
+	if got := tui.status(); !strings.HasPrefix(got, "Thinking 6s") {
+		t.Errorf("status after tool = %q", got)
+	}
+}
+
+func TestClipLineKeepsRowsInsideWidth(t *testing.T) {
+	line := sweet.Line{{Text: "abcdef", Style: ""}, {Text: "中文中文", Style: "1"}}
+	for _, w := range []int{3, 5, 8, 10} {
+		got := clipLine(line, w)
+		if width := got.Width(); width > w {
+			t.Errorf("clipLine width %d: got %d cells: %q", w, width, lineText(got))
+		}
+		if !strings.Contains(lineText(got), "…") {
+			t.Errorf("clipLine width %d: missing ellipsis: %q", w, lineText(got))
+		}
+	}
+	if got := clipLine(sweet.Line{{Text: "short"}}, 10); got.Width() != 5 || strings.Contains(lineText(got), "…") {
+		t.Errorf("short line changed: %q", lineText(got))
+	}
+}
+
+var cursorMovePattern = regexp.MustCompile(`\x1b\[(\d+);(\d+)H`)
+
+func frameSegments(frame string) map[int][]string {
+	matches := cursorMovePattern.FindAllStringSubmatchIndex(frame, -1)
+	rows := map[int][]string{}
+	for i, m := range matches {
+		row, _ := strconv.Atoi(frame[m[2]:m[3]])
+		start := m[1]
+		end := len(frame)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		rows[row] = append(rows[row], stripANSI(frame[start:end]))
+	}
+	return rows
+}
+
+// TestFrameStaysInsideTerminalWhileScrolling: every cursor-addressed row in
+// the frame fits the terminal width, and the input box remains on the bottom
+// rows regardless of scroll. A wider row wraps and scrolls the screen,
+// floating the input box up.
+func TestFrameStaysInsideTerminalWhileScrolling(t *testing.T) {
+	longPath := "/Users/gepeng/Library/Application Support/Gexi/worktrees/novelmaker-7203afad/omnislash"
+	tools := []toolCall{
+		{name: "bash", args: "go test ./...", ops: []toolOp{{name: "bash"}}},
+		{name: "read", args: "a.go", ops: []toolOp{{name: "read", path: "a.go"}}},
+		{name: "edit", args: "view.go", ops: []toolOp{{name: "edit", path: "view.go", added: 12, removed: 3, diff: true}}},
+		{name: "grep", args: "全部", ops: []toolOp{{name: "grep"}}},
+		{name: "bash", running: true, args: "sleep", ops: []toolOp{{name: "bash"}}},
+	}
+	tui := &tui{
+		width: 80, height: 20, model: "DeepSeek V4.1 Flash 1214 · OpenKodo", tokens: 26090000,
+		cwd: longPath, branch: "omnislash", busy: true, streaming: true,
+		input: []rune("请继续检查这个很长的输入内容"), cursor: 15,
+		items: []item{
+			{kind: itemUser, text: strings.Repeat("请检查这个非常长的用户输入是否会溢出 ", 8)},
+			{kind: itemAssistant, text: "## 检查结果\n\n" + strings.Repeat("这是一段很长的说明文字，用来测试换行和宽度限制。", 6)},
+			{kind: itemToolGroup, tools: tools},
+			{kind: itemNote, text: strings.Repeat("备注信息 ", 30)},
+			{kind: itemAssistant, text: strings.Repeat("streaming ", 30)},
+		},
+	}
+	for _, scroll := range []int{0, 3, 12, 40, 12, 0} {
+		tui.scroll = scroll
+		frame := tui.frame()
+		if !strings.HasPrefix(frame, "\x1b[?25l\x1b[?2026h") || !strings.HasSuffix(frame, "\x1b[?25h\x1b[?2026l") {
+			t.Fatalf("scroll %d: frame is not a synchronized, cursor-hidden repaint", scroll)
+		}
+		rows := frameSegments(frame)
+		for row, segs := range rows {
+			if row < 1 || row > tui.height {
+				t.Errorf("scroll %d: cursor addressed out-of-range row %d", scroll, row)
+			}
+			for _, seg := range segs {
+				if got := sweet.DisplayWidth(seg); got > tui.width {
+					t.Errorf("scroll %d row %d is %d cells (> %d): %q", scroll, row, got, tui.width, seg)
+				}
+			}
+		}
+		bottom := strings.Join(rows[tui.height], "")
+		if !strings.Contains(bottom, "╰") || !strings.Contains(bottom, "╯") {
+			t.Errorf("scroll %d: bottom border is not on the last row: %q", scroll, bottom)
+		}
+		top := strings.Join(rows[tui.height-2], "")
+		if !strings.Contains(top, "╭") || !strings.Contains(top, "╮") {
+			t.Errorf("scroll %d: input box top is not fixed at the bottom: %q", scroll, top)
+		}
+		inputRow := strings.Join(rows[tui.height-1], "")
+		if !strings.Contains(inputRow, "│") {
+			t.Errorf("scroll %d: input row missing: %q", scroll, inputRow)
+		}
+	}
+}
+
 func TestFormatTokens(t *testing.T) {
 	cases := map[int]string{
 		0:        "0 tok",
@@ -127,21 +304,22 @@ func TestInputCursorOnWrappedLine(t *testing.T) {
 }
 
 func TestToolGroupRendersSummary(t *testing.T) {
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	it := &item{kind: itemToolGroup, tools: []toolCall{
-		{name: "codemode", args: `const r = await tools.bash(...)`, toolID: "1"},
-		{name: "bash", args: "which openkodo", toolID: "2"},
-		{name: "bash", args: "cat missing", toolID: "3", err: true},
-		{name: "bash", args: "ls", toolID: "4"},
+		{name: "codemode", args: `const r = await tools.bash(...)`, toolID: "1", started: base, ended: base.Add(2 * time.Second)},
+		{name: "bash", args: "which openkodo", toolID: "2", started: base, ended: base.Add(2 * time.Second)},
+		{name: "bash", args: "cat missing", toolID: "3", err: true, started: base, ended: base.Add(2 * time.Second)},
+		{name: "bash", args: "ls", toolID: "4", started: base, ended: base.Add(2 * time.Second)},
 	}}
 	collapsed := it.render(80, false)
-	if len(collapsed) != 2 {
-		t.Fatalf("collapsed group = %d lines, want 2 (summary + digest): %+v", len(collapsed), collapsed)
+	if len(collapsed) != 1 {
+		t.Fatalf("collapsed group = %d lines, want 1 (Amp-style summary): %+v", len(collapsed), collapsed)
 	}
 	if got := lineText(collapsed[0]); got != "✗ Ran 4 commands (1 failed) ▸" {
 		t.Errorf("collapsed summary = %q", got)
 	}
-	if got := lineText(collapsed[1]); !strings.Contains(got, "codemode:") || !strings.Contains(got, "which openkodo") {
-		t.Errorf("collapsed digest = %q, want what ran", got)
+	if strings.Contains(lineText(collapsed[0]), "·") {
+		t.Errorf("collapsed summary kept a per-group timer: %q", lineText(collapsed[0]))
 	}
 	expanded := it.render(80, true)
 	if len(expanded) < 5 {
@@ -674,10 +852,7 @@ func TestWhitespaceTextDoesNotSplitToolGroups(t *testing.T) {
 		t.Fatalf("tool groups not merged across whitespace text: %+v", tui.items)
 	}
 	lines := tui.items[0].render(80, false)
-	if len(lines) != 2 || lineText(lines[0]) != "✓ Ran 2 commands ▸" {
+	if len(lines) != 1 || lineText(lines[0]) != "✓ Ran 2 commands ▸" {
 		t.Errorf("group summary = %+v", lines)
-	}
-	if got := lineText(lines[1]); got != "  bash · bash" {
-		t.Errorf("group digest = %q", got)
 	}
 }

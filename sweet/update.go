@@ -316,6 +316,18 @@ func installArchive(archive, root, binDir, version string) (string, error) {
 	return filepath.Join(final, "bin", "sweet"), nil
 }
 
+// isArchiveMetadata reports entries macOS's tar adds for Finder metadata and
+// extended attributes: AppleDouble files (bin/._sweet, bin/._pi), a
+// .DS_Store, or the __MACOSX folder. They hold no program data and must not
+// fail an otherwise valid release archive.
+func isArchiveMetadata(name string) bool {
+	if name == "__MACOSX" || strings.HasPrefix(name, "__MACOSX/") {
+		return true
+	}
+	base := path.Base(name)
+	return base == ".DS_Store" || strings.HasPrefix(base, "._")
+}
+
 func extractArchive(archive, dest string) error {
 	f, err := os.Open(archive)
 	if err != nil {
@@ -339,6 +351,9 @@ func extractArchive(archive, dest string) error {
 		}
 		name := path.Clean(hdr.Name)
 		if hdr.Typeflag == tar.TypeDir {
+			continue
+		}
+		if isArchiveMetadata(name) {
 			continue
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {

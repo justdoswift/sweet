@@ -27,21 +27,32 @@ type traceToolStart struct {
 }
 
 type sessionTrace struct {
-	mu     sync.Mutex
-	f      *os.File
-	dir    string
-	name   string
-	path   string
-	mode   string
-	t0     time.Time
-	seq    int
-	closed bool
+	mu      sync.Mutex
+	f       *os.File
+	dir     string
+	name    string
+	path    string
+	mode    string
+	version string
+	t0      time.Time
+	seq     int
+	closed  bool
 
 	toolStarts  map[string]traceToolStart
 	toolCalls   int
 	toolTimeMs  int64
 	setupCalls  int
 	setupTimeMs int64
+
+	opStats        map[string]*traceOpStat
+	tasks          []traceTask
+	taskStartMs    int64
+	taskPrompt     string
+	requestStartMs int64
+	turnStartMs    int64
+	taskCalls      int
+	taskFailures   int
+	taskTimeMs     int64
 }
 
 func traceDir() string {
@@ -75,7 +86,11 @@ func newSessionTrace(mode string) *sessionTrace {
 	if err != nil {
 		return nil
 	}
-	tr := &sessionTrace{f: f, dir: dir, name: name, path: path, mode: mode, t0: now, toolStarts: map[string]traceToolStart{}}
+	tr := &sessionTrace{
+		f: f, dir: dir, name: name, path: path, mode: mode, version: sweet.Version, t0: now,
+		toolStarts: map[string]traceToolStart{}, opStats: map[string]*traceOpStat{},
+		taskStartMs: -1, requestStartMs: -1, turnStartMs: -1,
+	}
 	cwd, _ := os.Getwd()
 	tr.write(map[string]any{
 		"type":    "trace_start",
@@ -125,9 +140,19 @@ func (tr *sessionTrace) note(kind string, fields map[string]any) {
 	if tr == nil {
 		return
 	}
+	now := tr.elapsedMs()
+	if kind == "user_prompt" {
+		prompt, _ := fields["text"].(string)
+		tr.mu.Lock()
+		if tr.taskStartMs < 0 {
+			tr.taskStartMs = now
+			tr.taskPrompt = prompt
+		}
+		tr.mu.Unlock()
+	}
 	rec := map[string]any{
 		"type": kind,
-		"t_ms": tr.elapsedMs(),
+		"t_ms": now,
 	}
 	for k, v := range fields {
 		if k == "type" || k == "t_ms" {
@@ -163,6 +188,7 @@ func (tr *sessionTrace) event(ev sweet.Record) {
 		"event": json.RawMessage(raw),
 	})
 	tr.recordToolEvent(ev)
+	tr.recordOperationEvent(ev)
 	if ev.Type == "tool_execution_end" && ev.ToolName == "subagent" {
 		tr.archiveSubagentTranscripts(ev.Result)
 	}
@@ -220,12 +246,24 @@ func (tr *sessionTrace) recordToolEvent(ev sweet.Record) {
 			tr.setupTimeMs += duration
 		}
 		tr.mu.Unlock()
+		startMs := now - duration
+		if ok {
+			startMs = start.tMs
+		}
+		if startMs < 0 {
+			startMs = 0
+		}
 		tr.note("tool_timing", map[string]any{
 			"tool":                name,
 			"tool_call_id":        ev.ToolCallID,
 			"parent_tool_call_id": parent,
 			"duration_ms":         duration,
 			"is_error":            ev.IsError,
+			"setup":               setup,
+		})
+		tr.recordOperation("tool", name, startMs, duration, !ev.IsError, map[string]any{
+			"tool_call_id":        ev.ToolCallID,
+			"parent_tool_call_id": parent,
 			"setup":               setup,
 		})
 	}
@@ -280,8 +318,21 @@ func (tr *sessionTrace) close() {
 		return
 	}
 	tr.mu.Lock()
+	start := tr.taskStartMs
+	prompt := tr.taskPrompt
+	tr.taskStartMs = -1
+	tr.taskPrompt = ""
+	tr.mu.Unlock()
+	if start >= 0 {
+		tr.recordOperation("task", "task", start, tr.elapsedMs()-start, false, map[string]any{
+			"prompt": truncate(strings.TrimSpace(prompt), 240),
+			"error":  "trace closed before settle",
+		})
+	}
+	tr.mu.Lock()
 	toolCalls, toolTimeMs := tr.toolCalls, tr.toolTimeMs
 	setupCalls, setupTimeMs := tr.setupCalls, tr.setupTimeMs
+	taskCalls, taskFailures, taskTimeMs := tr.taskCalls, tr.taskFailures, tr.taskTimeMs
 	tr.mu.Unlock()
 	tr.note("trace_end", map[string]any{
 		"elapsed_ms":    tr.elapsedMs(),
@@ -289,7 +340,11 @@ func (tr *sessionTrace) close() {
 		"tool_time_ms":  toolTimeMs,
 		"setup_calls":   setupCalls,
 		"setup_time_ms": setupTimeMs,
+		"task_calls":    taskCalls,
+		"task_failures": taskFailures,
+		"task_time_ms":  taskTimeMs,
 	})
+	tr.writeSummary()
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	if tr.closed {

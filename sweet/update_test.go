@@ -219,6 +219,36 @@ func TestUpdateRejectsBadChecksumAndKeepsCurrent(t *testing.T) {
 	}
 }
 
+func TestExtractArchiveSkipsMacOSMetadata(t *testing.T) {
+	archive := makeArchive(t, map[string]string{
+		"bin/sweet":            "s",
+		"bin/pi":               "p",
+		"bin/._sweet":          "appledouble",
+		"bin/._pi":             "appledouble",
+		".DS_Store":            "finder",
+		"__MACOSX/bin/._sweet": "appledouble",
+	})
+	path := filepath.Join(t.TempDir(), "a.tar.gz")
+	if err := os.WriteFile(path, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if err := extractArchive(path, dest); err != nil {
+		t.Fatalf("extractArchive rejected macOS metadata: %v", err)
+	}
+	for _, metadata := range []string{"bin/._sweet", "bin/._pi", ".DS_Store", "__MACOSX"} {
+		if _, err := os.Stat(filepath.Join(dest, metadata)); !os.IsNotExist(err) {
+			t.Errorf("metadata entry %q was extracted", metadata)
+		}
+	}
+	for name, want := range map[string]string{"bin/sweet": "s", "bin/pi": "p"} {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q, err %v", name, got, err)
+		}
+	}
+}
+
 func TestExtractArchiveRejectsUnexpectedOrTraversalEntries(t *testing.T) {
 	for _, name := range []string{"../evil", "bin/other", "/bin/sweet"} {
 		archive := makeArchive(t, map[string]string{

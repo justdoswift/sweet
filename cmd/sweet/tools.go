@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -454,59 +455,641 @@ func codemodeHint(code string) string {
 	return truncate(oneLine(code), 60)
 }
 
-// digest is the compact "what ran" phrase for one tool call.
-func (tc toolCall) digest() string {
-	if tc.name == "subagent" {
-		return tc.subagentDigest()
-	}
-	switch tc.name {
-	case "codemode":
-		if len(tc.children) > 0 {
-			return "codemode: " + strings.Join(uniqueStrings(tc.children), ", ")
-		}
-		if tc.args != "" {
-			return "codemode: " + truncate(tc.args, 48)
-		}
-		return "codemode"
-	case "bash":
-		if tc.args != "" {
-			return "bash: " + truncate(tc.args, 56)
-		}
-		return "bash"
-	default:
-		if tc.args != "" {
-			return tc.name + ": " + truncate(tc.args, 44)
-		}
-		return tc.name
-	}
+// toolOp is one actual operation inside a tool call: a direct tool or a
+// nested tool invoked by a codemode script. It feeds the Amp-style summary
+// (commands, explored files/media, searches, changed files, other tools).
+type toolOp struct {
+	name    string
+	path    string
+	added   int
+	removed int
+	diff    bool
 }
 
-func uniqueStrings(in []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, s := range in {
-		if s == "" || seen[s] {
+// editArgs is the subset of edit arguments the summary needs; both Pi's
+// multi-edit shape and the common single old/new aliases are accepted.
+type editArgs struct {
+	Path      string     `json:"path"`
+	FilePath  string     `json:"file_path"`
+	File      string     `json:"file"`
+	OldText   *string    `json:"oldText"`
+	NewText   *string    `json:"newText"`
+	OldString *string    `json:"old_string"`
+	NewString *string    `json:"new_string"`
+	OldStr    *string    `json:"old_str"`
+	NewStr    *string    `json:"new_str"`
+	Edits     []editPair `json:"edits"`
+}
+
+type editPair struct {
+	OldText   *string `json:"oldText"`
+	NewText   *string `json:"newText"`
+	OldString *string `json:"old_string"`
+	NewString *string `json:"new_string"`
+	OldStr    *string `json:"old_str"`
+	NewStr    *string `json:"new_str"`
+}
+
+func derefString(p *string) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	return *p, true
+}
+
+func pairTexts(p editPair) (old, new string, hasOld, hasNew bool) {
+	for _, cand := range []struct {
+		old *string
+		new *string
+	}{
+		{p.OldText, p.NewText},
+		{p.OldString, p.NewString},
+		{p.OldStr, p.NewStr},
+	} {
+		o, okO := derefString(cand.old)
+		n, okN := derefString(cand.new)
+		if okO || okN {
+			return o, n, okO, okN
+		}
+	}
+	return "", "", false, false
+}
+
+func countTextLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	n := strings.Count(s, "\n")
+	if !strings.HasSuffix(s, "\n") {
+		n++
+	}
+	return n
+}
+
+func splitTextLines(s string) []string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.TrimSuffix(s, "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// diffLineCounts returns added and removed line counts between old and new.
+// Small snippets use an LCS so unchanged lines are not counted as changes;
+// very large inputs fall back to whole-block counts.
+func diffLineCounts(old, new string) (added, removed int) {
+	a, b := splitTextLines(old), splitTextLines(new)
+	if len(a) == 0 {
+		return len(b), 0
+	}
+	if len(b) == 0 {
+		return 0, len(a)
+	}
+	if len(a)*len(b) > 1_000_000 {
+		return len(b), len(a)
+	}
+	prev := make([]int, len(b)+1)
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		for j := 1; j <= len(b); j++ {
+			if a[i-1] == b[j-1] {
+				cur[j] = prev[j-1] + 1
+			} else if prev[j] > cur[j-1] {
+				cur[j] = prev[j]
+			} else {
+				cur[j] = cur[j-1]
+			}
+		}
+		prev = cur
+	}
+	lcs := prev[len(b)]
+	return len(b) - lcs, len(a) - lcs
+}
+
+func isMediaPath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".svg",
+		".mp4", ".mov", ".webm", ".m4v", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac":
+		return true
+	}
+	return false
+}
+
+func isSearchTool(name string) bool {
+	switch name {
+	case "grep", "search", "find", "web_search", "websearch":
+		return true
+	}
+	return false
+}
+
+// opsFromToolArgs returns the operations a newly started tool call performs.
+// A codemode script is parsed up front; its nested tool events may refine it
+// live with exact JSON arguments.
+func opsFromToolArgs(name string, raw json.RawMessage) []toolOp {
+	if name == "codemode" {
+		var args struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(raw, &args) == nil {
+			return codemodeOps(args.Code)
+		}
+		return nil
+	}
+	return []toolOp{opFromArgsJSON(name, raw)}
+}
+
+// opFromArgsJSON builds the summary operation for a direct tool call or a
+// nested codemode tool call whose arguments Pi sent as JSON.
+func opFromArgsJSON(name string, raw json.RawMessage) toolOp {
+	op := toolOp{name: name}
+	if len(raw) == 0 {
+		return op
+	}
+	var args editArgs
+	var extra struct {
+		Content *string `json:"content"`
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return op
+	}
+	if json.Unmarshal(raw, &extra) != nil {
+		return op
+	}
+	op.path = args.Path
+	if op.path == "" {
+		op.path = args.FilePath
+	}
+	if op.path == "" {
+		op.path = args.File
+	}
+	switch name {
+	case "write":
+		if content, ok := derefString(extra.Content); ok {
+			op.added = countTextLines(content)
+			op.diff = true
+		}
+	case "edit":
+		pairs := args.Edits
+		if len(pairs) == 0 {
+			pairs = []editPair{{OldText: args.OldText, NewText: args.NewText, OldString: args.OldString, NewString: args.NewString, OldStr: args.OldStr, NewStr: args.NewStr}}
+		}
+		for _, pair := range pairs {
+			old, new, hasOld, hasNew := pairTexts(pair)
+			if !hasOld && !hasNew {
+				continue
+			}
+			add, rem := diffLineCounts(old, new)
+			op.added += add
+			op.removed += rem
+			op.diff = true
+		}
+	}
+	return op
+}
+
+// The codemode scanner below reads codemode scripts in restored history,
+// where only the script text is available (not the nested tool events or
+// their results). It understands string literals, const assignments and
+// tools.<name>({...}) calls well enough to summarize what ran.
+
+func skipJSSpaces(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func skipJSComment(s string, i int) (int, bool) {
+	if i+1 >= len(s) || s[i] != '/' {
+		return i, false
+	}
+	switch s[i+1] {
+	case '/':
+		i += 2
+		for i < len(s) && s[i] != '\n' {
+			i++
+		}
+		return i, true
+	case '*':
+		i += 2
+		for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+			i++
+		}
+		if i+1 < len(s) {
+			i += 2
+		}
+		return i, true
+	}
+	return i, false
+}
+
+func isJSQuote(c byte) bool { return c == '"' || c == '\'' || c == '`' }
+
+func skipJSQuoted(s string, i int) (int, string, bool) {
+	quote := s[i]
+	var b strings.Builder
+	i++
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			i++
+			switch s[i] {
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case '\\', '"', '\'', '`':
+				b.WriteByte(s[i])
+			default:
+				b.WriteByte(s[i])
+			}
+			i++
 			continue
 		}
-		seen[s] = true
-		out = append(out, s)
+		if c == quote {
+			return i + 1, b.String(), true
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return i, b.String(), false
+}
+
+func isJSIdentStart(c byte) bool {
+	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
+}
+
+func isJSIdentPart(c byte) bool {
+	return isJSIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func readJSIdent(s string, i int) (string, int) {
+	if i >= len(s) || !isJSIdentStart(s[i]) {
+		return "", i
+	}
+	start := i
+	i++
+	for i < len(s) && isJSIdentPart(s[i]) {
+		i++
+	}
+	return s[start:i], i
+}
+
+// collectJSStringVars gathers simple const/let/var string assignments so
+// shorthand arguments such as {path, oldText, newText} can be resolved.
+func collectJSStringVars(src string) map[string]string {
+	vars := map[string]string{}
+	for i := 0; i < len(src); {
+		if next, ok := skipJSComment(src, i); ok {
+			i = next
+			continue
+		}
+		c := src[i]
+		if isJSQuote(c) {
+			next, _, _ := skipJSQuoted(src, i)
+			i = next
+			continue
+		}
+		if !isJSIdentStart(c) {
+			i++
+			continue
+		}
+		word, next := readJSIdent(src, i)
+		i = next
+		if word != "const" && word != "let" && word != "var" {
+			continue
+		}
+		i = skipJSSpaces(src, i)
+		name, j := readJSIdent(src, i)
+		if name == "" {
+			continue
+		}
+		j = skipJSSpaces(src, j)
+		if j >= len(src) || src[j] != '=' || (j+1 < len(src) && src[j+1] == '=') {
+			continue
+		}
+		j = skipJSSpaces(src, j+1)
+		if j < len(src) && isJSQuote(src[j]) {
+			end, val, ok := skipJSQuoted(src, j)
+			if ok {
+				vars[name] = val
+			}
+			i = end
+		}
+	}
+	return vars
+}
+
+type jsToolCall struct {
+	name string
+	args string
+}
+
+func findJSBalanced(src string, i int, open, close byte) int {
+	depth := 0
+	for i < len(src) {
+		if next, ok := skipJSComment(src, i); ok {
+			i = next
+			continue
+		}
+		c := src[i]
+		if isJSQuote(c) {
+			next, _, _ := skipJSQuoted(src, i)
+			i = next
+			continue
+		}
+		if c == open {
+			depth++
+		} else if c == close {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return -1
+}
+
+// findJSToolCalls lists tools.<name>({...}) invocations outside strings and
+// comments, returning the argument text of each call.
+func findJSToolCalls(src string) []jsToolCall {
+	var calls []jsToolCall
+	for i := 0; i < len(src); {
+		if next, ok := skipJSComment(src, i); ok {
+			i = next
+			continue
+		}
+		c := src[i]
+		if isJSQuote(c) {
+			next, _, _ := skipJSQuoted(src, i)
+			i = next
+			continue
+		}
+		if !isJSIdentStart(c) {
+			i++
+			continue
+		}
+		prev := i - 1
+		word, next := readJSIdent(src, i)
+		i = next
+		if word != "tools" || (prev >= 0 && (src[prev] == '.' || isJSIdentPart(src[prev]))) {
+			continue
+		}
+		after := skipJSSpaces(src, i)
+		if after >= len(src) || src[after] != '.' {
+			continue
+		}
+		name, j := readJSIdent(src, skipJSSpaces(src, after+1))
+		if name == "" {
+			continue
+		}
+		j = skipJSSpaces(src, j)
+		if j >= len(src) || src[j] != '(' {
+			continue
+		}
+		argStart := skipJSSpaces(src, j+1)
+		var args string
+		if argStart < len(src) && src[argStart] == '{' {
+			if end := findJSBalanced(src, argStart, '{', '}'); end > argStart {
+				args = src[argStart+1 : end]
+				i = end + 1
+			}
+		} else {
+			if end := findJSBalanced(src, j, '(', ')'); end > j {
+				args = src[argStart:end]
+				i = end + 1
+			}
+		}
+		// Empty arguments like tools.bash({}) have argStart pointing at '}';
+		// args stays empty.
+		if argStart < len(src) && src[argStart] == '{' && args == "" {
+			if end := findJSBalanced(src, argStart, '{', '}'); end == argStart+1 {
+				i = end + 1
+			}
+		}
+		calls = append(calls, jsToolCall{name: name, args: args})
+	}
+	return calls
+}
+
+// scanJSProps finds property values at any nesting depth in a JS object
+// literal, resolving shorthand identifiers through vars.
+func scanJSProps(args string, vars map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for i := 0; i < len(args); {
+		if next, ok := skipJSComment(args, i); ok {
+			i = next
+			continue
+		}
+		c := args[i]
+		if isJSQuote(c) {
+			next, _, _ := skipJSQuoted(args, i)
+			i = next
+			continue
+		}
+		if !isJSIdentStart(c) {
+			i++
+			continue
+		}
+		word, next := readJSIdent(args, i)
+		i = next
+		switch word {
+		case "path", "file_path", "file", "content", "oldText", "newText", "old_string", "new_string", "old_str", "new_str":
+		default:
+			continue
+		}
+		j := skipJSSpaces(args, i)
+		val := ""
+		has := false
+		if j < len(args) && args[j] == ':' {
+			k := skipJSSpaces(args, j+1)
+			if k < len(args) && isJSQuote(args[k]) {
+				end, v, ok := skipJSQuoted(args, k)
+				val, has = v, ok
+				i = end
+			} else if k < len(args) && isJSIdentStart(args[k]) {
+				id, end := readJSIdent(args, k)
+				val = vars[id]
+				has = val != ""
+				i = end
+			} else {
+				i = j + 1
+			}
+		} else if j < len(args) && (args[j] == ',' || args[j] == '}' || args[j] == ']') {
+			if v, ok := vars[word]; ok {
+				val, has = v, true
+			}
+			i = j
+		}
+		if has {
+			out[word] = append(out[word], val)
+		}
 	}
 	return out
 }
 
-// toolGroupTitle names a group of consecutive tool calls by what they were.
-func toolGroupTitle(tools []toolCall) string {
-	allSub, allCmd := len(tools) > 0, len(tools) > 0
-	for _, t := range tools {
-		if t.name != "subagent" {
-			allSub = false
-		}
-		if t.name != "bash" && t.name != "codemode" {
-			allCmd = false
+func propFirst(props map[string][]string, keys ...string) (val string, ok bool) {
+	for _, key := range keys {
+		if vals := props[key]; len(vals) > 0 {
+			return vals[0], true
 		}
 	}
-	switch {
-	case allSub:
+	return "", false
+}
+
+func propList(props map[string][]string, keys ...string) []string {
+	for _, key := range keys {
+		if vals := props[key]; len(vals) > 0 {
+			return vals
+		}
+	}
+	return nil
+}
+
+// codemodeOps reads a codemode script and returns the nested tools it calls,
+// with paths and line changes where the script's literals or variables make
+// them visible.
+func codemodeOps(code string) []toolOp {
+	if strings.TrimSpace(code) == "" {
+		return nil
+	}
+	vars := collectJSStringVars(code)
+	var ops []toolOp
+	for _, call := range findJSToolCalls(code) {
+		op := toolOp{name: call.name}
+		props := scanJSProps(call.args, vars)
+		if path, ok := propFirst(props, "path", "file_path", "file"); ok {
+			op.path = path
+		}
+		switch call.name {
+		case "write":
+			if content, ok := propFirst(props, "content"); ok {
+				op.added = countTextLines(content)
+				op.diff = true
+			}
+		case "edit":
+			olds := propList(props, "oldText", "old_string", "old_str")
+			news := propList(props, "newText", "new_string", "new_str")
+			for i := 0; i < len(olds) || i < len(news); i++ {
+				old, new := "", ""
+				if i < len(olds) {
+					old = olds[i]
+				}
+				if i < len(news) {
+					new = news[i]
+				}
+				add, rem := diffLineCounts(old, new)
+				op.added += add
+				op.removed += rem
+				op.diff = true
+			}
+		}
+		ops = append(ops, op)
+	}
+	return ops
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+func allSubagentTools(tools []toolCall) bool {
+	if len(tools) == 0 {
+		return false
+	}
+	for _, t := range tools {
+		if t.name != "subagent" {
+			return false
+		}
+	}
+	return true
+}
+
+// subagentGroupDigest keeps the live progress line for a subagent group,
+// where it shows roles, tokens and elapsed time while the work runs.
+func subagentGroupDigest(tools []toolCall, width int) string {
+	limit := width - 2
+	if limit < 8 {
+		limit = 8
+	}
+	var parts []string
+	for _, tc := range tools {
+		if d := tc.subagentDigest(); d != "" {
+			parts = append(parts, d)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return truncateDisplay(strings.Join(parts, " · "), limit)
+}
+
+// toolGroupTitle summarizes a group of consecutive tool calls the way Amp
+// does: commands, explored files/media, searches, changed files with line
+// counts, and remaining tools.
+func toolGroupTitle(tools []toolCall) string {
+	allSub := len(tools) > 0
+	commands, searches, other := 0, 0, 0
+	files := map[string]bool{}
+	media := map[string]bool{}
+	changed := map[string]bool{}
+	added, removed := 0, 0
+	diffKnown := false
+	unknown := 0
+	for _, tc := range tools {
+		if tc.name != "subagent" {
+			allSub = false
+		}
+		ops := tc.ops
+		if len(ops) == 0 {
+			switch tc.name {
+			case "bash", "codemode":
+				ops = []toolOp{{name: "bash"}}
+			default:
+				ops = []toolOp{{name: tc.name}}
+			}
+		}
+		for _, op := range ops {
+			switch {
+			case op.name == "bash":
+				commands++
+			case op.name == "read":
+				unknown++
+				if op.path == "" {
+					files[fmt.Sprintf("?%d", unknown)] = true
+				} else if isMediaPath(op.path) {
+					media[op.path] = true
+				} else {
+					files[op.path] = true
+				}
+			case op.name == "edit" || op.name == "write":
+				unknown++
+				path := op.path
+				if path == "" {
+					path = fmt.Sprintf("?%d", unknown)
+				}
+				changed[path] = true
+				added += op.added
+				removed += op.removed
+				if op.diff {
+					diffKnown = true
+				}
+			case isSearchTool(op.name):
+				searches++
+			default:
+				other++
+			}
+		}
+	}
+	if allSub {
 		n := 0
 		for _, t := range tools {
 			if len(t.subagents) > 0 {
@@ -519,58 +1102,45 @@ func toolGroupTitle(tools []toolCall) string {
 			return "Delegated 1 subagent"
 		}
 		return fmt.Sprintf("Delegated %d subagents", n)
-	case allCmd:
-		if len(tools) == 1 {
-			return "Ran 1 command"
+	}
+	var parts []string
+	if commands > 0 {
+		parts = append(parts, fmt.Sprintf("Ran %d %s", commands, plural(commands, "command", "commands")))
+	}
+	if len(files)+len(media) > 0 {
+		var ep []string
+		if len(files) > 0 {
+			ep = append(ep, fmt.Sprintf("%d %s", len(files), plural(len(files), "file", "files")))
 		}
-		return fmt.Sprintf("Ran %d commands", len(tools))
-	default:
+		if len(media) > 0 {
+			ep = append(ep, fmt.Sprintf("%d media %s", len(media), plural(len(media), "file", "files")))
+		}
+		parts = append(parts, "explored "+strings.Join(ep, " and "))
+	}
+	if searches > 0 {
+		parts = append(parts, fmt.Sprintf("ran %d %s", searches, plural(searches, "search", "searches")))
+	}
+	if len(changed) > 0 {
+		s := fmt.Sprintf("changed %d %s", len(changed), plural(len(changed), "file", "files"))
+		if diffKnown || added > 0 || removed > 0 {
+			s += fmt.Sprintf(" (+%d -%d)", added, removed)
+		}
+		parts = append(parts, s)
+	}
+	if other > 0 {
+		parts = append(parts, fmt.Sprintf("ran %d %s", other, plural(other, "tool", "tools")))
+	}
+	if len(parts) == 0 {
 		if len(tools) == 1 {
 			return "Ran 1 tool"
 		}
 		return fmt.Sprintf("Ran %d tools", len(tools))
 	}
-}
-
-// toolGroupDigest is the dim second line under a collapsed tool group: what
-// each call actually ran, fitted to the terminal width.
-func toolGroupDigest(tools []toolCall, width int) string {
-	limit := width - 2
-	if limit < 8 {
-		limit = 8
+	summary := strings.Join(parts, ", ")
+	if len(summary) > 0 && summary[0] >= 'a' && summary[0] <= 'z' {
+		summary = strings.ToUpper(summary[:1]) + summary[1:]
 	}
-	var b strings.Builder
-	used := 0
-	for _, tool := range tools {
-		item := tool.digest()
-		if item == "" {
-			continue
-		}
-		sep := ""
-		if b.Len() > 0 {
-			sep = " · "
-		}
-		need := sweet.DisplayWidth(sep) + sweet.DisplayWidth(item)
-		if b.Len() == 0 {
-			if need > limit {
-				b.WriteString(truncateDisplay(item, limit))
-				break
-			}
-			b.WriteString(item)
-			used += need
-			continue
-		}
-		if used+need > limit {
-			if used+sweet.DisplayWidth(" …") <= limit {
-				b.WriteString(" …")
-			}
-			break
-		}
-		b.WriteString(sep)
-		b.WriteString(item)
-		used += need
-	}
-	return b.String()
+	return summary
 }
 
 // truncateDisplay cuts s to at most width terminal cells.

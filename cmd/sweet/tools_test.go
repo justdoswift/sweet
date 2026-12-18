@@ -57,7 +57,7 @@ func TestSubagentProgressUpdatesDigest(t *testing.T) {
 		joined = append(joined, lineText(l))
 	}
 	all := strings.Join(joined, "\n")
-	for _, want := range []string{"sweet-oracle", "(max)", "2.4K tok", "9.0s", "→ 根因是共享 map 没有加锁。"} {
+	for _, want := range []string{"sweet-oracle", "(max)", "2.4K tok", "5.2s", "→ 根因是共享 map 没有加锁。"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("expanded subagent view missing %q:\n%s", want, all)
 		}
@@ -106,29 +106,32 @@ func TestNestedToolCallsStayInParentGroup(t *testing.T) {
 		t.Fatalf("nested call became its own tool: %+v", tui.items)
 	}
 	lines := tui.items[0].render(100, false)
+	if len(lines) != 1 {
+		t.Fatalf("collapsed codemode group = %d lines, want 1: %+v", len(lines), lines)
+	}
 	if got := lineText(lines[0]); got != "✓ Ran 1 command ▸" {
 		t.Errorf("summary = %q", got)
 	}
-	if got := lineText(lines[1]); got != "  codemode: bash" {
-		t.Errorf("digest = %q", got)
-	}
 }
 
-// TestToolDigestFitsWidth: the digest never exceeds the terminal width, even
-// with long commands or CJK task text.
+// TestToolDigestFitsWidth: an Amp-style summary never exceeds the terminal
+// width, even with many categories or CJK text.
 func TestToolDigestFitsWidth(t *testing.T) {
 	it := &item{kind: itemToolGroup, tools: []toolCall{
-		{name: "bash", args: "go test ./... -run TestSomethingLong -v -count=1"},
-		{name: "subagent", subagents: []subagentChild{{Agent: "sweet-quick", Thinking: "off", Task: "只读查看多个模块并总结所有函数签名和调用关系"}}},
-		{name: "read", args: "internal/some/very/long/path/file.go"},
+		{name: "bash", args: "go test ./...", ops: []toolOp{{name: "bash"}}},
+		{name: "read", args: "internal/some/very/long/path/file.go", ops: []toolOp{{name: "read", path: "internal/some/very/long/path/file.go"}}},
+		{name: "read", args: "shot.png", ops: []toolOp{{name: "read", path: "shot.png"}}},
+		{name: "edit", args: "a.go", ops: []toolOp{{name: "edit", path: "a.go", added: 12, removed: 3, diff: true}}},
+		{name: "grep", args: "foo", ops: []toolOp{{name: "grep"}}},
+		{name: "subagent", subagents: []subagentChild{{Agent: "sweet-quick", Thinking: "off", Task: "只读查看多个模块并总结所有函数签名和调用关系"}}, ops: []toolOp{{name: "subagent"}}},
 	}}
 	for _, width := range []int{40, 60, 80, 120} {
 		lines := it.render(width, false)
-		if len(lines) != 2 {
-			t.Fatalf("width %d: %d lines, want 2", width, len(lines))
+		if len(lines) != 1 {
+			t.Fatalf("width %d: %d lines, want 1", width, len(lines))
 		}
-		if got := lines[1].Width(); got > width {
-			t.Errorf("width %d: digest is %d cells: %q", width, got, lineText(lines[1]))
+		if got := lines[0].Width(); got > width {
+			t.Errorf("width %d: summary is %d cells: %q", width, got, lineText(lines[0]))
 		}
 	}
 }
