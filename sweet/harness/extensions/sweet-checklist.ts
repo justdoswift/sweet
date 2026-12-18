@@ -24,9 +24,9 @@ const ChecklistParams = Type.Object({
 const CHECKLIST_GUIDANCE = [
 	"## Task checklist",
 	"",
-	"- For a normal task that needs several distinct steps, call the checklist tool before starting with the whole plan: usually 3-8 short, verifiable items, and fewer for small tasks. This is part of ordinary work, not a separate plan mode.",
-	"- While working, keep exactly one item in_progress and mark each item completed as soon as it is done. Call checklist again with the full updated list after every change.",
-	"- If the work reveals a new step or the plan changes, update the list instead of leaving stale items.",
+	"- For a normal task that needs several distinct steps, create the checklist before starting with the whole plan: usually 3-8 short, verifiable items, and fewer for small tasks. This is part of ordinary work, not a separate plan mode.",
+	"- In Sweet's default codemode environment, call it inside a codemode script: `const r = await tools.checklist({ todos: [{ text: \"Read the code\", status: \"in_progress\" }, { text: \"Run tests\", status: \"pending\" }] }); text(r);`. If a direct checklist tool is exposed, call that instead.",
+	"- Every call sends the complete ordered list and replaces the previous list; statuses are pending, in_progress or completed. Keep exactly one in_progress while working, mark each item completed as soon as it is done, and update the list when the plan changes or clear it with todos: [].",
 	"- Skip the checklist for trivial single-step requests and pure questions; never let maintaining it delay the actual work.",
 ].join("\n");
 
@@ -65,7 +65,7 @@ export default function (pi: any) {
 		name: "checklist",
 		label: "Checklist",
 		description:
-			"Maintain the user-visible task checklist shown by Sweet's terminal UI. Pass the complete ordered list every time; it replaces the previous list ([] clears it). Use it for ordinary multi-step tasks before starting: keep exactly one item in_progress, mark each item completed immediately when done, and remove or add items when the plan changes. Skip it for trivial single-step requests.",
+			"Maintain the user-visible task checklist shown by Sweet's terminal UI. Pass the complete ordered list in todos every time; it replaces the previous list ([] clears it). In Sweet's default codemode environment call it as await tools.checklist({ todos: [...] }) inside a codemode script. Use it for ordinary multi-step tasks before starting: keep exactly one item in_progress, mark each item completed immediately when done, and remove or add items when the plan changes. Skip it for trivial single-step requests.",
 		parameters: ChecklistParams,
 
 		async execute(_toolCallId: string, params: any) {

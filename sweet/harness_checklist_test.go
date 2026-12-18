@@ -24,7 +24,7 @@ func TestHarnessShipsChecklistExtension(t *testing.T) {
 			t.Fatal(err)
 		}
 		src := string(data)
-		for _, want := range []string{`name: "checklist"`, "details: { todos }", "sections.sweet_checklist", "in_progress"} {
+		for _, want := range []string{`name: "checklist"`, "details: { todos }", "tools.checklist", "sections.sweet_checklist", "in_progress"} {
 			if !strings.Contains(src, want) {
 				t.Errorf("sweet-checklist.ts missing %q", want)
 			}

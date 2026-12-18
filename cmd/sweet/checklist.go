@@ -133,44 +133,30 @@ func (t *tui) onChecklistKey(k keyEvent) {
 	t.clampChecklistScroll()
 }
 
-// composerBottomLine draws the composer's bottom border with the progress
-// badge right-aligned in it. It returns where the badge text sits so the
-// frame can record the mouse hit box, matching composerTopLine's contract.
-func (t *tui) composerBottomLine(contentW int) (sweet.Line, int, int) {
-	plain := func() sweet.Line {
-		n := contentW - 2
-		if n < 0 {
-			n = 0
-		}
-		return sweet.Line{{Text: "╰" + strings.Repeat("─", n) + "╯", Style: "2"}}
-	}
+// checklistBadgeLine renders the right-aligned progress badge on its own row
+// just above the composer's top border. It returns the line, the 0-based
+// offset where the label starts, and the label width; start is -1 when there
+// is nothing to show. The frame records the mouse hit box from those offsets.
+func (t *tui) checklistBadgeLine(contentW int) (sweet.Line, int, int) {
 	done, total := checklistCounts(t.checklist)
-	if total == 0 {
-		return plain(), -1, 0
+	if total == 0 || contentW <= 0 {
+		return nil, -1, 0
 	}
 	label := fmt.Sprintf("%d/%d", done, total)
 	labelW := sweet.DisplayWidth(label)
-	dashes := contentW - labelW - 5
-	if dashes < 1 {
-		return plain(), -1, 0
+	pad := contentW - labelW
+	if pad < 0 {
+		return nil, -1, 0
 	}
-	line := sweet.Line{
-		{Text: "╰", Style: "2"},
-		{Text: strings.Repeat("─", dashes), Style: "2"},
-		{Text: " "},
-	}
-	start := spansWidth(line)
 	style := "1;36"
 	if done == total {
 		style = "1;32"
 	}
-	line = append(line,
-		sweet.Span{Text: label, Style: style},
-		sweet.Span{Text: " "},
-		sweet.Span{Text: "─", Style: "2"},
-		sweet.Span{Text: "╯", Style: "2"},
-	)
-	return line, start, labelW
+	line := sweet.Line{
+		{Text: strings.Repeat(" ", pad)},
+		{Text: label, Style: style},
+	}
+	return line, pad, labelW
 }
 
 // checklistLines renders the popup above the composer in the same framed

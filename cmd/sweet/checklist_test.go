@@ -58,14 +58,18 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 
 	rows := boxRows(tui.frame())
 	h := tui.height
-	if got := rows[h]; !strings.HasSuffix(got, "1/3 ─╯") {
-		t.Fatalf("composer bottom = %q, want right-aligned 1/3 badge", got)
+	badgeRow := h - 3
+	if got := rows[badgeRow]; !strings.HasSuffix(got, "1/3") {
+		t.Fatalf("badge row = %q, want right-aligned 1/3 above the composer", got)
+	}
+	if got := rows[h]; strings.Contains(got, "1/3") || !strings.HasSuffix(got, "─╯") {
+		t.Fatalf("composer bottom border = %q, want a plain border without the badge", got)
 	}
 	hit := tui.checklistHit
-	if hit.row != h || hit.x2 <= hit.x1 || hit.x1 < 1 || hit.x2 > tui.width {
-		t.Fatalf("checklistHit = %+v, want a hit box on row %d", hit, h)
+	if hit.row != badgeRow || hit.x2 <= hit.x1 || hit.x1 < 1 || hit.x2 > tui.width {
+		t.Fatalf("checklistHit = %+v, want a hit box on row %d", hit, badgeRow)
 	}
-	if got := cellsAt(rows[h], hit.x1, hit.x2); got != "1/3" {
+	if got := cellsAt(rows[badgeRow], hit.x1, hit.x2); got != "1/3" {
 		t.Fatalf("hit cells = %q, want 1/3", got)
 	}
 
@@ -81,8 +85,8 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 			t.Errorf("checklist popup missing %q:\n%s", want, popup)
 		}
 	}
-	if tui.checklistTop < 1 || tui.checklistBottom >= h-1 {
-		t.Fatalf("popup bounds = %d..%d, want above the composer", tui.checklistTop, tui.checklistBottom)
+	if tui.checklistTop < 1 || tui.checklistBottom != badgeRow-1 {
+		t.Fatalf("popup bounds = %d..%d, want above badge row %d", tui.checklistTop, tui.checklistBottom, badgeRow)
 	}
 	for i, line := range tui.checklistLines(80, 20) {
 		if w := line.Width(); w != 80 {
@@ -133,8 +137,8 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "checklist", Result: checklistEventResult(t, allDone)})
 	rows = boxRows(tui.frame())
-	if !strings.HasSuffix(rows[h], "3/3 ─╯") {
-		t.Fatalf("composer bottom after completion = %q, want 3/3", rows[h])
+	if !strings.HasSuffix(rows[badgeRow], "3/3") {
+		t.Fatalf("badge row after completion = %q, want 3/3", rows[badgeRow])
 	}
 	popup = allRows(rows, h)
 	if !strings.Contains(popup, "3/3") || strings.Count(popup, "✓") < 3 {
@@ -156,8 +160,8 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 		t.Fatalf("cleared checklist = %+v, open=%v", tui.checklist, tui.checklistOpen)
 	}
 	rows = boxRows(tui.frame())
-	if strings.Contains(rows[h], "/") || tui.checklistHit.row != 0 {
-		t.Fatalf("cleared badge still visible: row=%q hit=%+v", rows[h], tui.checklistHit)
+	if strings.Contains(rows[badgeRow], "/") || tui.checklistHit.row != 0 {
+		t.Fatalf("cleared badge still visible: row=%q hit=%+v", rows[badgeRow], tui.checklistHit)
 	}
 }
 
@@ -174,33 +178,33 @@ func TestChecklistPopupScrollsLongList(t *testing.T) {
 	}
 	rows := boxRows(tui.frame())
 	text := allRows(rows, tui.height)
-	if !strings.Contains(text, "1-7 of 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 08") {
+	if !strings.Contains(text, "1-6 of 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 07") {
 		t.Fatalf("first popup window wrong:\n%s", text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 1 || !strings.Contains(text, "2-8 of 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 08") {
+	if tui.checklistScroll != 1 || !strings.Contains(text, "2-7 of 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 07") {
 		t.Fatalf("scroll down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyPgDn})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 3 || !strings.Contains(text, "4-10 of 10") || strings.Contains(text, "Item 03") || !strings.Contains(text, "Item 10") {
+	if tui.checklistScroll != 4 || !strings.Contains(text, "5-10 of 10") || strings.Contains(text, "Item 04") || !strings.Contains(text, "Item 10") {
 		t.Fatalf("page down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})
-	if tui.checklistScroll != 3 {
+	if tui.checklistScroll != 4 {
 		t.Fatalf("scroll went past the end: %d", tui.checklistScroll)
 	}
 	// Wheel up moves toward the top of the list.
 	tui.onMouse(keyEvent{kind: keyMouse, button: 64})
-	if tui.checklistScroll != 2 {
-		t.Fatalf("wheel up scroll = %d, want 2", tui.checklistScroll)
+	if tui.checklistScroll != 3 {
+		t.Fatalf("wheel up scroll = %d, want 3", tui.checklistScroll)
 	}
 	tui.onKey(keyEvent{kind: keyUp})
-	if tui.checklistScroll != 1 {
-		t.Fatalf("arrow up scroll = %d, want 1", tui.checklistScroll)
+	if tui.checklistScroll != 2 {
+		t.Fatalf("arrow up scroll = %d, want 2", tui.checklistScroll)
 	}
 }
 
@@ -233,14 +237,105 @@ func TestChecklistRestoresFromHistory(t *testing.T) {
 		t.Fatalf("restored checklist leaked into transcript: %+v", tui.items)
 	}
 	rows := boxRows(tui.frame())
-	if !strings.HasSuffix(rows[tui.height], "1/3 ─╯") {
-		t.Fatalf("restored badge missing: %q", rows[tui.height])
+	if got := rows[tui.height-3]; !strings.HasSuffix(got, "1/3") {
+		t.Fatalf("restored badge missing: %q", got)
 	}
 	tui.toggleChecklist()
 	popup := allRows(boxRows(tui.frame()), tui.height)
 	for _, want := range []string{"Design", "Build", "Verify"} {
 		if !strings.Contains(popup, want) {
 			t.Errorf("restored popup missing %q:\n%s", want, popup)
+		}
+	}
+}
+
+func TestChecklistNestedCodemodeCallUpdatesState(t *testing.T) {
+	tui := &tui{width: 100, height: 24, model: "m"}
+	parentArgs := json.RawMessage(`{"code":"const r = await tools.checklist({ todos: [...] }); text(r);"}`)
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: "code-1", ToolName: "codemode", Args: parentArgs})
+
+	todos := []checklistItem{
+		{Text: "Find the cause", Status: "completed"},
+		{Text: "Fix nested handling", Status: "in_progress"},
+		{Text: "Verify the badge", Status: "pending"},
+	}
+	args, _ := json.Marshal(map[string]any{"todos": todos})
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: "code-1/1", ParentToolCallID: "code-1", ToolName: "checklist", Args: args})
+	if len(tui.checklist) != 0 {
+		t.Fatalf("nested checklist start already changed state: %+v", tui.checklist)
+	}
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "code-1/1", ParentToolCallID: "code-1", ToolName: "checklist", Result: checklistEventResult(t, todos)})
+	if len(tui.checklist) != 3 {
+		t.Fatalf("nested checklist = %+v, want 3 items", tui.checklist)
+	}
+	if len(tui.items) != 1 || tui.items[0].kind != itemToolGroup || len(tui.items[0].tools) != 1 || tui.items[0].tools[0].name != "codemode" {
+		t.Fatalf("nested checklist leaked into transcript: %+v", tui.items)
+	}
+	if n := len(tui.items[0].tools[0].children); n != 0 {
+		t.Fatalf("nested checklist was listed as a child op: %d", n)
+	}
+	rows := boxRows(tui.frame())
+	badgeRow := tui.height - 3
+	if got := rows[badgeRow]; !strings.HasSuffix(got, "1/3") {
+		t.Fatalf("badge row after nested call = %q, want 1/3", got)
+	}
+	checklistClick(tui, tui.checklistHit.x1, tui.checklistHit.row)
+	if !tui.checklistOpen {
+		t.Fatal("badge from nested checklist call did not open the popup")
+	}
+	popup := allRows(boxRows(tui.frame()), tui.height)
+	for _, want := range []string{"Find the cause", "Fix nested handling", "Verify the badge"} {
+		if !strings.Contains(popup, want) {
+			t.Errorf("nested checklist popup missing %q:\n%s", want, popup)
+		}
+	}
+}
+
+func TestChecklistRestoresNestedCodemodeCall(t *testing.T) {
+	parentArgs := json.RawMessage(`{"code":"const r = await tools.checklist({ todos: [...] }); text(r);"}`)
+	assistant, _ := json.Marshal(map[string]any{
+		"role": "assistant",
+		"content": []map[string]any{{
+			"type": "toolCall", "id": "call-code", "name": "codemode", "arguments": parentArgs,
+		}},
+	})
+	nestedArgs := map[string]any{"todos": []map[string]any{
+		{"text": "Find the cause", "status": "completed"},
+		{"text": "Fix nested handling", "status": "in_progress"},
+		{"text": "Verify the badge", "status": "pending"},
+	}}
+	toolResult, _ := json.Marshal(map[string]any{
+		"role":       "toolResult",
+		"toolCallId": "call-code",
+		"toolName":   "codemode",
+		"content":    []map[string]any{{"type": "text", "text": "Checklist 1/3 completed."}},
+		"details": map[string]any{"calls": []map[string]any{{
+			"id": "call-code/1", "name": "checklist",
+			"args": "{\"todos\":[]}", "status": "ok",
+		}}},
+		"nestedCalls": map[string]any{
+			"calls": []map[string]any{{
+				"id": "call-code/1", "name": "checklist", "status": "ok",
+				"arguments": nestedArgs, "durationMs": 9,
+			}},
+			"complete": true,
+		},
+		"isError": false,
+	})
+	tui := &tui{width: 100, height: 24, model: "m"}
+	tui.restoreHistory([]json.RawMessage{assistant, toolResult})
+	if len(tui.checklist) != 3 {
+		t.Fatalf("restored nested checklist = %+v, want 3 items", tui.checklist)
+	}
+	rows := boxRows(tui.frame())
+	if got := rows[tui.height-3]; !strings.HasSuffix(got, "1/3") {
+		t.Fatalf("restored nested badge missing: %q", got)
+	}
+	tui.toggleChecklist()
+	popup := allRows(boxRows(tui.frame()), tui.height)
+	for _, want := range []string{"Find the cause", "Fix nested handling", "Verify the badge"} {
+		if !strings.Contains(popup, want) {
+			t.Errorf("restored nested popup missing %q:\n%s", want, popup)
 		}
 	}
 }

@@ -1503,6 +1503,12 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.streamIdx, t.thinkIdx = -1, -1
 		t.streaming = false
 		if ev.ParentToolCallID != "" {
+			// Sweet exposes tools through codemode by default, so the checklist
+			// normally arrives as a nested call. Like the top-level form it
+			// updates the badge and popup only, never the transcript.
+			if ev.ToolName == "checklist" {
+				return
+			}
 			// Nested calls (codemode's bash, a subagent workflow's launches)
 			// belong to their parent's tool line, not a new transcript group.
 			t.noteNestedTool(ev)
@@ -1542,14 +1548,19 @@ func (t *tui) onEvent(ev sweet.Record) {
 			tc.applySubagentUpdate(ev.PartialResult)
 		}
 	case "tool_execution_end":
+		if ev.ToolName == "checklist" {
+			if !ev.IsError {
+				if items, ok := parseChecklistPayload(ev.Result); ok {
+					t.applyChecklist(items)
+				}
+			}
+			if ev.ParentToolCallID != "" {
+				return
+			}
+		}
 		if ev.ParentToolCallID != "" {
 			t.finishNestedTool(ev)
 			return
-		}
-		if ev.ToolName == "checklist" && !ev.IsError {
-			if items, ok := parseChecklistPayload(ev.Result); ok {
-				t.applyChecklist(items)
-			}
 		}
 		now := t.clockNow()
 		var toolDuration time.Duration
@@ -2143,19 +2154,30 @@ func (t *tui) frame() string {
 	inputTop := inputBottom - len(inputLines) + 1
 	attachTop := inputTop - len(attachments)
 	boxTop := attachTop - 1
+	// The checklist progress badge sits on its own row just above the
+	// composer's top border, right-aligned. Panels and the transcript stop
+	// above that row while it is visible.
+	badgeRow := 0
+	if len(t.checklist) > 0 && boxTop > 1 {
+		badgeRow = boxTop - 1
+	}
+	contentBottom := boxTop - 1
+	if badgeRow > 0 {
+		contentBottom = badgeRow - 1
+	}
 	panel := t.pickerLines(contentW)
 	if t.statsOpen {
 		panel = t.statsLines(contentW)
 	}
 	if t.checklistOpen {
-		panel = t.checklistLines(contentW, boxTop-1)
+		panel = t.checklistLines(contentW, contentBottom)
 	}
 	panelH := len(panel)
 	panelTop := 0
 	transTop := 1
-	transBottom := boxTop - 1
+	transBottom := contentBottom
 	if panelH > 0 {
-		panelBottom := boxTop - 1
+		panelBottom := contentBottom
 		panelTop = panelBottom - panelH + 1
 		if panelTop < transTop {
 			panelTop = transTop
@@ -2280,12 +2302,18 @@ func (t *tui) frame() string {
 		t.modelHit.x1 = left + modelStart + 1
 		t.modelHit.x2 = t.modelHit.x1 + modelW - 1
 	}
-	bottomLine, badgeStart, badgeW := t.composerBottomLine(contentW)
-	put(h, bottomLine)
-	if badgeStart >= 0 && badgeW > 0 {
-		t.checklistHit.row = h
-		t.checklistHit.x1 = left + badgeStart + 1
-		t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
+	n := contentW - 2
+	if n < 0 {
+		n = 0
+	}
+	put(h, sweet.Line{{Text: "╰" + strings.Repeat("─", n) + "╯", Style: "2"}})
+	if badgeRow > 0 {
+		if badgeLine, badgeStart, badgeW := t.checklistBadgeLine(contentW); badgeW > 0 {
+			put(badgeRow, badgeLine)
+			t.checklistHit.row = badgeRow
+			t.checklistHit.x1 = left + badgeStart + 1
+			t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
+		}
 	}
 	for i, label := range attachments {
 		spans := sweet.Line{{Text: "  ", Style: "2"}, {Text: label, Style: "2"}}

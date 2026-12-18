@@ -13,13 +13,14 @@ import (
 // live turn.
 func (t *tui) restoreHistory(raw []json.RawMessage) {
 	type historyMessage struct {
-		Role       string          `json:"role"`
-		Content    json.RawMessage `json:"content"`
-		ToolCallID string          `json:"toolCallId"`
-		ToolName   string          `json:"toolName"`
-		Details    json.RawMessage `json:"details"`
-		IsError    bool            `json:"isError"`
-		Usage      *sweet.Usage    `json:"usage"`
+		Role        string          `json:"role"`
+		Content     json.RawMessage `json:"content"`
+		ToolCallID  string          `json:"toolCallId"`
+		ToolName    string          `json:"toolName"`
+		Details     json.RawMessage `json:"details"`
+		NestedCalls json.RawMessage `json:"nestedCalls"`
+		IsError     bool            `json:"isError"`
+		Usage       *sweet.Usage    `json:"usage"`
 	}
 	type block struct {
 		Type      string          `json:"type"`
@@ -114,6 +115,27 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 			if m.ToolName == "checklist" && !m.IsError {
 				if items, ok := parseChecklistPayload(m.Details); ok {
 					t.applyChecklist(items)
+				}
+			}
+			// In Sweet's default codemode environment the checklist is a nested
+			// call recorded on the parent tool result's nestedCalls list.
+			if len(m.NestedCalls) > 0 && !m.IsError {
+				var nested struct {
+					Calls []struct {
+						Name      string          `json:"name"`
+						Status    string          `json:"status"`
+						Arguments json.RawMessage `json:"arguments"`
+					} `json:"calls"`
+				}
+				if json.Unmarshal(m.NestedCalls, &nested) == nil {
+					for _, c := range nested.Calls {
+						if c.Name != "checklist" || c.Status == "error" {
+							continue
+						}
+						if items, ok := parseChecklistPayload(c.Arguments); ok {
+							t.applyChecklist(items)
+						}
+					}
 				}
 			}
 			if pos, ok := positions[m.ToolCallID]; ok && pos.item < len(t.items) && pos.tool < len(t.items[pos.item].tools) {
