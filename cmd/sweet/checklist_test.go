@@ -59,18 +59,24 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 	rows := boxRows(tui.frame())
 	h := tui.height
 	badgeRow := h - 3
-	if got := rows[badgeRow]; !strings.HasSuffix(got, "1/3") {
-		t.Fatalf("badge row = %q, want right-aligned 1/3 above the composer", got)
+	if got := rows[badgeRow]; strings.TrimSpace(got) != "1/3" {
+		t.Fatalf("badge row = %q, want 1/3 above the composer", got)
 	}
 	if got := rows[h]; strings.Contains(got, "1/3") || !strings.HasSuffix(got, "─╯") {
 		t.Fatalf("composer bottom border = %q, want a plain border without the badge", got)
 	}
+	left, contentW := contentGeometry(tui.width)
+	wantPad := (contentW - sweet.DisplayWidth("1/3")) / 2
+	wantX1 := left + wantPad + 1
 	hit := tui.checklistHit
-	if hit.row != badgeRow || hit.x2 <= hit.x1 || hit.x1 < 1 || hit.x2 > tui.width {
-		t.Fatalf("checklistHit = %+v, want a hit box on row %d", hit, badgeRow)
+	if hit.row != badgeRow || hit.x1 != wantX1 || hit.x2 != wantX1+2 {
+		t.Fatalf("checklistHit = %+v, want a centered 1/3 hit box at columns %d..%d on row %d", hit, wantX1, wantX1+2, badgeRow)
 	}
 	if got := cellsAt(rows[badgeRow], hit.x1, hit.x2); got != "1/3" {
 		t.Fatalf("hit cells = %q, want 1/3", got)
+	}
+	if got := len(rows[badgeRow]) - len(strings.TrimLeft(rows[badgeRow], " ")); got != left+wantPad {
+		t.Fatalf("badge left padding = %d, want %d for centering", got, left+wantPad)
 	}
 
 	// Clicking the badge opens the popup above the composer with the full list.

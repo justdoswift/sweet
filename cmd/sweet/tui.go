@@ -2230,8 +2230,8 @@ func (t *tui) frame() string {
 	attachTop := inputTop - len(attachments)
 	boxTop := attachTop - 1
 	// The checklist progress badge sits on its own row just above the
-	// composer's top border, right-aligned. Panels and the transcript stop
-	// above that row while it is visible.
+	// composer's top border, centered. Panels and the transcript stop above
+	// that row while it is visible.
 	badgeRow := 0
 	if len(t.checklist) > 0 && boxTop > 1 {
 		badgeRow = boxTop - 1
