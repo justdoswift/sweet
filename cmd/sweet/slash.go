@@ -1,0 +1,622 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/justdoswift/sweet/sweet"
+)
+
+// slashCommand is one entry in the composer's slash-command palette. Builtin
+// commands are handled locally in Sweet; extension, prompt-template and skill
+// commands are discovered from Pi and sent to Pi as a normal prompt.
+type slashCommand struct {
+	Name        string
+	Description string
+	ArgHint     string
+	Source      string
+	Builtin     bool
+}
+
+var builtinSlashCommands = []slashCommand{
+	{Name: "model", Description: "Choose a model or switch by name", ArgHint: "[provider/model]", Builtin: true},
+	{Name: "thinking", Description: "Set or cycle thinking level", ArgHint: "[level]", Builtin: true},
+	{Name: "new", Description: "Start a new session", Builtin: true},
+	{Name: "compact", Description: "Compact conversation context", ArgHint: "[instructions]", Builtin: true},
+	{Name: "session", Description: "Toggle session statistics", Builtin: true},
+	{Name: "stats", Description: "Toggle session statistics", Builtin: true},
+	{Name: "copy", Description: "Copy last assistant response", Builtin: true},
+	{Name: "name", Description: "Set session display name", ArgHint: "<name>", Builtin: true},
+	{Name: "export", Description: "Export session as HTML", ArgHint: "[path]", Builtin: true},
+	{Name: "help", Description: "List available commands", Builtin: true},
+	{Name: "hotkeys", Description: "Show keyboard shortcuts", Builtin: true},
+	{Name: "quit", Description: "Quit Sweet", Builtin: true},
+}
+
+func (t *tui) slashCommandList() []slashCommand {
+	if len(t.slashCmds) > 0 {
+		return t.slashCmds
+	}
+	return builtinSlashCommands
+}
+
+// loadSlashCommands refreshes the palette from Pi so extension commands,
+// prompt templates and skills appear alongside Sweet's built-in commands.
+func (t *tui) loadSlashCommands() {
+	cmds := append([]slashCommand(nil), builtinSlashCommands...)
+	if t.client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if resp, err := t.client.Call(ctx, map[string]any{"type": "get_commands"}); err == nil && resp.Success {
+			var data struct {
+				Commands []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Source      string `json:"source"`
+				} `json:"commands"`
+			}
+			if json.Unmarshal(resp.Data, &data) == nil {
+				seen := make(map[string]bool, len(cmds))
+				for _, c := range cmds {
+					seen[strings.ToLower(c.Name)] = true
+				}
+				var extra []slashCommand
+				for _, c := range data.Commands {
+					name := strings.TrimSpace(c.Name)
+					if name == "" || seen[strings.ToLower(name)] {
+						continue
+					}
+					seen[strings.ToLower(name)] = true
+					src := c.Source
+					if src == "" {
+						src = "extension"
+					}
+					extra = append(extra, slashCommand{Name: name, Description: c.Description, Source: src})
+				}
+				sort.Slice(extra, func(i, j int) bool {
+					return strings.ToLower(extra[i].Name) < strings.ToLower(extra[j].Name)
+				})
+				cmds = append(cmds, extra...)
+			}
+		}
+	}
+	t.slashCmds = cmds
+}
+
+func (t *tui) slashQuery() (string, bool) {
+	s := string(t.input)
+	if !strings.HasPrefix(s, "/") {
+		return "", false
+	}
+	if strings.IndexAny(s[1:], " \t\n") >= 0 {
+		return "", false
+	}
+	return s[1:], true
+}
+
+func (t *tui) slashMatches() []slashCommand {
+	if t.slashDismissed {
+		return nil
+	}
+	q, ok := t.slashQuery()
+	if !ok {
+		return nil
+	}
+	q = strings.ToLower(q)
+	var prefix, rest []slashCommand
+	for _, c := range t.slashCommandList() {
+		n := strings.ToLower(c.Name)
+		if q == "" || strings.HasPrefix(n, q) {
+			prefix = append(prefix, c)
+		} else if strings.Contains(n, q) {
+			rest = append(rest, c)
+		}
+	}
+	if len(prefix) > 0 {
+		return prefix
+	}
+	return rest
+}
+
+func (t *tui) slashVisible() bool {
+	return len(t.slashMatches()) > 0
+}
+
+func (t *tui) slashSelected(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	i := t.slashIndex
+	if i < 0 {
+		i = 0
+	}
+	if i >= n {
+		i = n - 1
+	}
+	return i
+}
+
+func (t *tui) slashInputChanged() {
+	t.slashDismissed = false
+	t.slashIndex = 0
+	t.slashScroll = 0
+}
+
+func (t *tui) completeSlash(matches []slashCommand) {
+	if len(matches) == 0 {
+		return
+	}
+	cmd := matches[t.slashSelected(len(matches))]
+	text := "/" + cmd.Name + " "
+	t.input = []rune(text)
+	t.cursor = len(t.input)
+	t.histIdx = len(t.history)
+	t.slashDismissed = true
+}
+
+func (t *tui) clearSlashInput() {
+	t.input = nil
+	t.cursor = 0
+	t.images = nil
+	t.scroll = 0
+	t.histIdx = len(t.history)
+	t.slashIndex = 0
+	t.slashScroll = 0
+	t.slashDismissed = false
+}
+
+func (t *tui) executeSlashCommand(cmd slashCommand, args string) {
+	if !cmd.Builtin {
+		text := "/" + cmd.Name
+		if args != "" {
+			text += " " + args
+		}
+		t.input = []rune(text)
+		t.cursor = len(t.input)
+		t.slashDismissed = true
+		t.submit()
+		return
+	}
+	t.clearSlashInput()
+	t.runBuiltinSlash(strings.ToLower(cmd.Name), strings.TrimSpace(args))
+}
+
+func parseSlash(text string) (name, args string, ok bool) {
+	s := strings.TrimSpace(text)
+	if !strings.HasPrefix(s, "/") {
+		return "", "", false
+	}
+	if len(s) == 1 {
+		return "", "", true
+	}
+	body := s[1:]
+	if i := strings.IndexAny(body, " \t\n"); i >= 0 {
+		return body[:i], strings.TrimSpace(body[i+1:]), true
+	}
+	name, args = body, ""
+	ok = true
+	return
+}
+
+// handleSlashSubmit handles built-in commands and unknown slash commands.
+// Dynamic Pi commands return false so the normal prompt path sends them to Pi.
+func (t *tui) handleSlashSubmit(text string) bool {
+	name, args, ok := parseSlash(text)
+	if !ok {
+		return false
+	}
+	if name == "" {
+		t.clearSlashInput()
+		t.addSlashNote("Type / to choose a command, or /help to list commands.")
+		return true
+	}
+	for _, c := range builtinSlashCommands {
+		if strings.EqualFold(c.Name, name) {
+			t.clearSlashInput()
+			t.runBuiltinSlash(strings.ToLower(c.Name), args)
+			return true
+		}
+	}
+	for _, c := range t.slashCommandList() {
+		if !c.Builtin && strings.EqualFold(c.Name, name) {
+			return false
+		}
+	}
+	t.clearSlashInput()
+	t.addSlashNote(fmt.Sprintf("Unknown command: /%s — type / to see available commands.", name))
+	return true
+}
+
+func (t *tui) addSlashNote(text string) {
+	t.items = append(t.items, item{kind: itemNote, text: text})
+}
+
+func (t *tui) showSlashHelp() {
+	var parts []string
+	for _, c := range t.slashCommandList() {
+		s := "/" + c.Name
+		if c.ArgHint != "" {
+			s += " " + c.ArgHint
+		}
+		parts = append(parts, s)
+	}
+	t.addSlashNote("Commands: " + strings.Join(parts, " · "))
+}
+
+func (t *tui) runBuiltinSlash(name, args string) {
+	switch name {
+	case "model":
+		if args == "" {
+			t.openPicker()
+			return
+		}
+		t.runModelSlash(args)
+	case "thinking":
+		t.runThinkingSlash(args)
+	case "new":
+		t.callSlash("new", map[string]any{"type": "new_session"}, 15*time.Second, "")
+	case "compact":
+		cmd := map[string]any{"type": "compact"}
+		if args != "" {
+			cmd["customInstructions"] = args
+		}
+		t.callSlash("compact", cmd, 120*time.Second, "")
+	case "session", "stats":
+		t.picker.open = false
+		t.checklistOpen = false
+		t.statsOpen = !t.statsOpen
+	case "copy":
+		if t.lastAnswer != "" {
+			if err := writeClipboard(t.lastAnswer); err != nil {
+				t.statusOverride = "Copy failed"
+				t.addSlashNote("Copy failed: " + err.Error())
+			} else {
+				t.statusOverride = "Copied"
+			}
+			return
+		}
+		t.callSlash("copy", map[string]any{"type": "get_last_assistant_text"}, 5*time.Second, "")
+	case "name":
+		if args == "" {
+			t.addSlashNote("Usage: /name <name>")
+			return
+		}
+		t.callSlash("name", map[string]any{"type": "set_session_name", "name": args}, 10*time.Second, args)
+	case "export":
+		cmd := map[string]any{"type": "export_html"}
+		if args != "" {
+			cmd["outputPath"] = args
+		}
+		t.callSlash("export", cmd, 30*time.Second, args)
+	case "help":
+		t.showSlashHelp()
+	case "hotkeys":
+		t.addSlashNote("Keys: Ctrl+P models · Ctrl+T stats · Ctrl+O tools · Ctrl+V paste image · Ctrl+C abort · Ctrl+D quit")
+	case "quit":
+		t.quit = true
+	default:
+		t.addSlashNote("Unknown command: /" + name)
+	}
+}
+
+func (t *tui) runThinkingSlash(args string) {
+	if t.client == nil {
+		t.addSlashNote("Not connected to Pi")
+		return
+	}
+	level := strings.ToLower(strings.TrimSpace(args))
+	if level == "" {
+		t.callSlash("thinking", map[string]any{"type": "cycle_thinking_level"}, 10*time.Second, "")
+		return
+	}
+	t.callSlash("thinking", map[string]any{"type": "set_thinking_level", "level": level}, 10*time.Second, level)
+}
+
+func (t *tui) runModelSlash(args string) {
+	if t.client == nil {
+		t.addSlashNote("Not connected to Pi")
+		return
+	}
+	target := strings.TrimSpace(args)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		resp, err := t.client.Call(ctx, map[string]any{"type": "get_available_models"})
+		if err != nil {
+			t.responses <- cmdResult{kind: "slash:model", err: err}
+			return
+		}
+		if !resp.Success {
+			t.responses <- cmdResult{kind: "slash:model", resp: resp}
+			return
+		}
+		var data struct {
+			Models []modelInfo `json:"models"`
+		}
+		if err := json.Unmarshal(resp.Data, &data); err != nil {
+			t.responses <- cmdResult{kind: "slash:model", err: err}
+			return
+		}
+		var chosen *modelInfo
+		for i := range data.Models {
+			m := &data.Models[i]
+			if strings.EqualFold(target, m.ID) ||
+				strings.EqualFold(target, m.Provider+"/"+m.ID) ||
+				strings.EqualFold(target, m.Name) {
+				chosen = m
+				break
+			}
+		}
+		if chosen == nil {
+			t.responses <- cmdResult{kind: "slash:model", err: fmt.Errorf("model %q not found", target)}
+			return
+		}
+		setResp, setErr := t.client.Call(ctx, map[string]any{
+			"type":     "set_model",
+			"provider": chosen.Provider,
+			"modelId":  chosen.ID,
+		})
+		t.responses <- cmdResult{kind: "slash:model", resp: setResp, err: setErr}
+	}()
+}
+
+func (t *tui) callSlash(action string, cmd map[string]any, timeout time.Duration, payload string) {
+	if t.client == nil {
+		t.addSlashNote("Not connected to Pi")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		resp, err := t.client.Call(ctx, cmd)
+		t.responses <- cmdResult{kind: "slash:" + action, resp: resp, err: err, payload: payload}
+	}()
+}
+
+func (t *tui) resetSessionView() {
+	t.items = nil
+	t.streamIdx, t.thinkIdx = -1, -1
+	t.stats = sessionStats{}
+	t.turnBase = sessionStats{}
+	t.tokens = 0
+	t.thinkingTokens = 0
+	t.thinkText = ""
+	t.thinkCJK, t.thinkOther = 0, 0
+	t.lastAnswer = ""
+	t.sessionID, t.sessionFile = "", ""
+	t.busy = false
+	t.streaming = false
+	t.statusOverride = ""
+	t.statsOpen = false
+	t.checklist = nil
+	t.checklistOpen = false
+	t.checklistScroll = 0
+	t.toolStarts = map[string]time.Time{}
+	t.nestedStarts = map[string]nestedToolStart{}
+	t.thinkStarted = time.Time{}
+	t.requestStarted = time.Time{}
+	t.firstTokenAt = time.Time{}
+	t.scroll = 0
+}
+
+func (t *tui) onSlashResponse(r cmdResult) {
+	action := strings.TrimPrefix(r.kind, "slash:")
+	if r.err != nil {
+		t.addSlashNote("error: " + r.err.Error())
+		return
+	}
+	if !r.resp.Success {
+		msg := r.resp.Error
+		if msg == "" {
+			msg = "pi rejected the command"
+		}
+		t.addSlashNote("error: " + msg)
+		return
+	}
+	switch action {
+	case "model":
+		var m struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Provider string `json:"provider"`
+		}
+		if json.Unmarshal(r.resp.Data, &m) == nil {
+			if m.ID != "" {
+				t.modelID = m.ID
+			}
+			if m.Provider != "" {
+				t.modelProvider = m.Provider
+			}
+			if m.Name != "" {
+				t.model = m.Name
+			} else if m.ID != "" {
+				t.model = m.ID
+			}
+			name := t.model
+			if name == "" {
+				name = m.ID
+			}
+			t.trace.note("model_changed", map[string]any{"model": m.ID, "provider": m.Provider})
+			t.addSlashNote("Model: " + name)
+		}
+	case "thinking":
+		level := r.payload
+		if level == "" {
+			var data struct {
+				Level string `json:"level"`
+			}
+			if json.Unmarshal(r.resp.Data, &data) == nil {
+				level = data.Level
+			}
+		}
+		if level == "" {
+			level = t.thinking
+		}
+		if level != "" {
+			t.thinking = level
+			t.trace.note("thinking_changed", map[string]any{"level": level})
+			t.addSlashNote("Thinking: " + level)
+		} else {
+			t.addSlashNote("Thinking level unchanged")
+		}
+	case "new":
+		var data struct {
+			Cancelled bool `json:"cancelled"`
+		}
+		_ = json.Unmarshal(r.resp.Data, &data)
+		if data.Cancelled {
+			t.addSlashNote("New session cancelled")
+			return
+		}
+		t.resetSessionView()
+		t.loadState()
+		t.addSlashNote("New session")
+	case "compact":
+		var data struct {
+			TokensBefore         int `json:"tokensBefore"`
+			EstimatedTokensAfter int `json:"estimatedTokensAfter"`
+		}
+		msg := "Context compacted"
+		if json.Unmarshal(r.resp.Data, &data) == nil && data.TokensBefore > 0 {
+			if data.EstimatedTokensAfter > 0 {
+				msg += fmt.Sprintf(" · %d → ~%d tokens", data.TokensBefore, data.EstimatedTokensAfter)
+			} else {
+				msg += fmt.Sprintf(" · %d tokens before", data.TokensBefore)
+			}
+		}
+		t.addSlashNote(msg)
+	case "copy":
+		var data struct {
+			Text *string `json:"text"`
+		}
+		if json.Unmarshal(r.resp.Data, &data) == nil && data.Text != nil && *data.Text != "" {
+			if err := writeClipboard(*data.Text); err != nil {
+				t.statusOverride = "Copy failed"
+				t.addSlashNote("Copy failed: " + err.Error())
+			} else {
+				t.statusOverride = "Copied"
+			}
+		} else {
+			t.addSlashNote("No assistant message to copy")
+		}
+	case "name":
+		if r.payload != "" {
+			t.addSlashNote("Session renamed to " + r.payload)
+		}
+	case "export":
+		var data struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(r.resp.Data, &data) == nil && data.Path != "" {
+			t.addSlashNote("Exported to " + data.Path)
+		} else {
+			t.addSlashNote("Session exported")
+		}
+	}
+}
+
+func (t *tui) slashLines(w int) []sweet.Line {
+	matches := t.slashMatches()
+	if len(matches) == 0 {
+		return nil
+	}
+	inner := w - 2
+	if inner < 16 {
+		return nil
+	}
+	usable := inner - 2
+	t.slashHitRel = map[int]int{}
+	border := func(left, right string) sweet.Line {
+		return sweet.Line{{Text: left + strings.Repeat("─", inner) + right, Style: "2"}}
+	}
+	var out []sweet.Line
+	out = append(out, border("╭", "╮"))
+	addRow := func(spans []sweet.Span) {
+		line := sweet.Line{{Text: "│", Style: "2"}, {Text: " "}}
+		line = append(line, spans...)
+		if pad := usable - spansWidth(spans); pad > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat(" ", pad)})
+		}
+		line = append(line, sweet.Span{Text: " "}, sweet.Span{Text: "│", Style: "2"})
+		out = append(out, line)
+	}
+	title := "Commands"
+	hint := "↑↓ choose  Tab complete  Enter run  Esc close"
+	header := []sweet.Span{{Text: title, Style: "1"}}
+	if gap := usable - sweet.DisplayWidth(title) - sweet.DisplayWidth(hint); gap >= 2 {
+		header = append(header, sweet.Span{Text: strings.Repeat(" ", gap)}, sweet.Span{Text: hint, Style: "2"})
+	}
+	addRow(header)
+	out = append(out, border("├", "┤"))
+
+	const maxRows = 7
+	cursor := t.slashSelected(len(matches))
+	start := t.slashScroll
+	if cursor < start {
+		start = cursor
+	}
+	if cursor >= start+maxRows {
+		start = cursor - maxRows + 1
+	}
+	if start > len(matches)-maxRows {
+		start = len(matches) - maxRows
+	}
+	if start < 0 {
+		start = 0
+	}
+	t.slashScroll = start
+
+	nameW := usable * 40 / 100
+	if nameW < 6 {
+		nameW = 6
+	}
+	descW := usable - nameW - 4
+	if descW < 4 {
+		descW = 4
+		nameW = usable - descW - 4
+		if nameW < 4 {
+			nameW = 4
+		}
+	}
+	for i := start; i < len(matches) && i < start+maxRows; i++ {
+		c := matches[i]
+		marker, nameStyle := "  ", ""
+		if i == cursor {
+			marker, nameStyle = "▸ ", "1"
+		}
+		name := fitText("/"+c.Name, nameW)
+		desc := c.Description
+		if c.ArgHint != "" {
+			if desc != "" {
+				desc = c.ArgHint + " · " + desc
+			} else {
+				desc = c.ArgHint
+			}
+		}
+		if c.Source != "" && c.Source != "builtin" {
+			if desc != "" {
+				desc += " · " + c.Source
+			} else {
+				desc = c.Source
+			}
+		}
+		desc = fitText(desc, descW)
+		pad := nameW - sweet.DisplayWidth(name) + 2
+		if pad < 2 {
+			pad = 2
+		}
+		t.slashHitRel[len(out)] = i
+		addRow([]sweet.Span{
+			{Text: marker, Style: "2"},
+			{Text: name, Style: nameStyle},
+			{Text: strings.Repeat(" ", pad)},
+			{Text: desc, Style: "2"},
+		})
+	}
+	out = append(out, border("╰", "╯"))
+	return out
+}

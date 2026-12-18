@@ -123,9 +123,10 @@ type keyEvent struct {
 type cellPos struct{ x, y int }
 
 type cmdResult struct {
-	kind string
-	resp sweet.Record
-	err  error
+	kind    string
+	resp    sweet.Record
+	err     error
+	payload string
 }
 
 // modelInfo is one model Pi can switch to.
@@ -256,6 +257,17 @@ type tui struct {
 	pickerEffortHits []effortHit
 	pickerTop        int
 	pickerBottom     int
+
+	// Slash command palette shown above the composer when the input begins
+	// with "/". Dynamic commands come from Pi; builtins run in Sweet.
+	slashCmds      []slashCommand
+	slashIndex     int
+	slashScroll    int
+	slashDismissed bool
+	slashHitRel    map[int]int
+	slashHits      map[int]int
+	slashTop       int
+	slashBottom    int
 
 	responses chan cmdResult
 	quit      bool
@@ -401,6 +413,7 @@ func (t *tui) loadState() {
 			t.restoreHistory(data.Messages)
 		}
 	}
+	t.loadSlashCommands()
 }
 
 func (t *tui) size() {
@@ -647,12 +660,42 @@ func (t *tui) onKey(k keyEvent) {
 		}
 		return
 	}
+	if k.kind != keyMouse {
+		if matches := t.slashMatches(); len(matches) > 0 {
+			switch k.kind {
+			case keyUp:
+				if t.slashIndex > 0 {
+					t.slashIndex--
+				} else {
+					t.slashIndex = len(matches) - 1
+				}
+				return
+			case keyDown:
+				if t.slashIndex < len(matches)-1 {
+					t.slashIndex++
+				} else {
+					t.slashIndex = 0
+				}
+				return
+			case keyTab:
+				t.completeSlash(matches)
+				return
+			case keyEnter:
+				t.executeSlashCommand(matches[t.slashSelected(len(matches))], "")
+				return
+			case keyEsc:
+				t.slashDismissed = true
+				return
+			}
+		}
+	}
 	switch k.kind {
 	case keyRune:
 		t.input = append(t.input, 0)
 		copy(t.input[t.cursor+1:], t.input[t.cursor:])
 		t.input[t.cursor] = k.r
 		t.cursor++
+		t.slashInputChanged()
 	case keyEnter:
 		t.submit()
 	case keyBackspace:
@@ -662,10 +705,12 @@ func (t *tui) onKey(k keyEvent) {
 		} else if len(t.images) > 0 {
 			t.images = t.images[:len(t.images)-1]
 		}
+		t.slashInputChanged()
 	case keyDelete:
 		if t.cursor < len(t.input) {
 			t.input = append(t.input[:t.cursor], t.input[t.cursor+1:]...)
 		}
+		t.slashInputChanged()
 	case keyLeft:
 		if t.cursor > 0 {
 			t.cursor--
@@ -717,6 +762,7 @@ func (t *tui) onKey(k keyEvent) {
 		t.input = append([]rune(nil), t.input[t.cursor:]...)
 		t.cursor = 0
 		t.images = nil
+		t.slashInputChanged()
 	case keyCtrlL:
 		// The next draw repaints everything anyway.
 	case keyCtrlO:
@@ -751,6 +797,7 @@ func (t *tui) insertText(s string) {
 	copy(t.input[t.cursor+len(rs):], t.input[t.cursor:])
 	copy(t.input[t.cursor:], rs)
 	t.cursor += len(rs)
+	t.slashInputChanged()
 }
 
 // attachImage stores one pasted image as base64 for Pi's prompt command.
@@ -1117,6 +1164,15 @@ func (t *tui) clearCopiedNotice() {
 }
 
 func (t *tui) clickAt(p cellPos) {
+	if t.slashVisible() {
+		if idx, ok := t.slashHits[p.y]; ok {
+			matches := t.slashMatches()
+			if idx >= 0 && idx < len(matches) {
+				t.executeSlashCommand(matches[idx], "")
+			}
+			return
+		}
+	}
 	if t.modelHit.row == p.y && p.x >= t.modelHit.x1 && p.x <= t.modelHit.x2 {
 		t.openPicker()
 		return
@@ -1287,6 +1343,9 @@ func (t *tui) submit() {
 	if text == "" {
 		text = "What's in this image?"
 	}
+	if strings.HasPrefix(text, "/") && t.handleSlashSubmit(text) {
+		return
+	}
 	t.history = append(t.history, text)
 	t.histIdx = len(t.history)
 	shown := text
@@ -1335,6 +1394,10 @@ func (t *tui) send(text string, images []sweet.Image) {
 }
 
 func (t *tui) onResponse(r cmdResult) {
+	if strings.HasPrefix(r.kind, "slash:") {
+		t.onSlashResponse(r)
+		return
+	}
 	if r.err != nil {
 		if r.kind != "steer" {
 			t.busy = false
@@ -1359,6 +1422,18 @@ func (t *tui) onResponse(r cmdResult) {
 			msg = "pi rejected the command"
 		}
 		t.items = append(t.items, item{kind: itemNote, text: "error: " + msg})
+	}
+	if r.kind == "prompt" && r.resp.Success {
+		var data struct {
+			Disposition string `json:"disposition"`
+		}
+		if json.Unmarshal(r.resp.Data, &data) == nil && data.Disposition == "handled" {
+			t.busy = false
+			t.streaming = false
+			t.thinkStarted = time.Time{}
+			t.requestStarted = time.Time{}
+			t.firstTokenAt = time.Time{}
+		}
 	}
 }
 
@@ -2172,6 +2247,11 @@ func (t *tui) frame() string {
 	if t.checklistOpen {
 		panel = t.checklistLines(contentW, contentBottom)
 	}
+	showingSlash := false
+	if len(panel) == 0 && t.slashVisible() {
+		panel = t.slashLines(contentW)
+		showingSlash = len(panel) > 0
+	}
 	panelH := len(panel)
 	panelTop := 0
 	transTop := 1
@@ -2244,10 +2324,18 @@ func (t *tui) frame() string {
 	t.pickerEffortHits = nil
 	t.pickerTop, t.pickerBottom = 0, 0
 	t.checklistTop, t.checklistBottom = 0, 0
+	t.slashHits = map[int]int{}
+	t.slashTop, t.slashBottom = 0, 0
 	if panelH > 0 {
 		t.pickerTop, t.pickerBottom = panelTop, panelTop+panelH-1
 		if t.checklistOpen {
 			t.checklistTop, t.checklistBottom = panelTop, panelTop+panelH-1
+		}
+		if showingSlash {
+			t.slashTop, t.slashBottom = panelTop, panelTop+panelH-1
+			for rel, idx := range t.slashHitRel {
+				t.slashHits[panelTop+rel] = idx
+			}
 		}
 		for rel, idx := range t.picker.hitModels {
 			t.pickerModelRows[panelTop+rel] = idx
