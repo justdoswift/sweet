@@ -29,6 +29,8 @@ Sweet 使用稳定 harness：Sweet 工具层（bash 默认 300 秒超时、超�
 
 工具调用摘要默认隐藏，输入 `/tools` 可在会话中切换显示，并用 `/tools on`、`/tools off` 直接指定；开关会保存在 `~/.local/share/sweet/settings.json`。
 
+上下文占用达到设定百分比时会自动压缩：用 `/autocompact 70` 设置阈值（1–99），`/autocompact off` 关闭；设置会保存在同一份 `settings.json`。
+
 会话中按 `Ctrl+T` 查看用时统计（轮数、步数、LLM 和工具用时、首字延迟、输出速度）。复制图片后在输入框按 `Cmd+V`（或 `Ctrl+V`）即可把图片附到当前提示一起发送。
 
 ## 开发

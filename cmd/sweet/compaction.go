@@ -122,12 +122,39 @@ func (t *tui) shouldAutoCompact() bool {
 		return false
 	}
 	percent, ok := t.contextPercent()
-	return ok && percent > t.autoCompactPercent
+	return ok && percent >= t.autoCompactPercent
 }
 
-// requestAutoCompaction starts a compaction before the just-submitted prompt
-// is sent. The prompt is already queued; compaction_start/end drive the
-// loading state and drainQueued sends it only after a successful compaction.
+// maybeAutoCompact starts automatic compaction when context usage has reached
+// the configured threshold. It is used after a settled turn and after changing
+// the threshold, as well as before sending a submitted prompt.
+func (t *tui) maybeAutoCompact() bool {
+	if !t.shouldAutoCompact() {
+		return false
+	}
+	t.requestAutoCompaction()
+	return true
+}
+
+// maybeAutoCompactAfterTurn runs after a settled agent turn. An aborted turn
+// skips it so cancelling a request does not immediately start a background
+// compaction.
+func (t *tui) maybeAutoCompactAfterTurn(ev sweet.Record) bool {
+	if len(ev.Raw) > 0 {
+		var p struct {
+			Aborted bool `json:"aborted"`
+		}
+		if json.Unmarshal(ev.Raw, &p) == nil && p.Aborted {
+			return false
+		}
+	}
+	return t.maybeAutoCompact()
+}
+
+// requestAutoCompaction starts compaction either for a submitted prompt
+// already queued behind it or for a settled turn that reached the threshold.
+// compaction_start/end drive the loading state and drainQueued sends any
+// queued prompt only after a successful compaction.
 func (t *tui) requestAutoCompaction() {
 	if t.client == nil {
 		return
@@ -144,7 +171,7 @@ func (t *tui) requestAutoCompaction() {
 	t.contextTokens = 0
 	t.contextKnown = false
 	t.trace.note("auto_compact_request", map[string]any{"context_percent": percent, "threshold_percent": t.autoCompactPercent})
-	t.addSlashNote(fmt.Sprintf("Context %d%% > threshold %d%% — compacting automatically…", percent, t.autoCompactPercent))
+	t.addSlashNote(fmt.Sprintf("Context %d%% >= threshold %d%% — compacting automatically…", percent, t.autoCompactPercent))
 	t.callSlash("compact", map[string]any{"type": "compact"}, 120*time.Second, "auto")
 }
 

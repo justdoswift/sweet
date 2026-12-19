@@ -13,8 +13,9 @@ import (
 // them on.
 type settings struct {
 	ShowTools bool `json:"showTools"`
-	// AutoCompactPercent is the context-usage threshold checked when a
-	// message is submitted. Zero disables automatic compaction.
+	// AutoCompactPercent is the context-usage threshold checked after a
+	// settled turn and before a message is submitted. Zero disables automatic
+	// compaction.
 	AutoCompactPercent int `json:"autoCompactPercent,omitempty"`
 }
 

@@ -488,7 +488,7 @@ func TestAutoCompactTriggersBeforeSendingWhenOverThreshold(t *testing.T) {
 		t.Fatalf("auto-compaction bottom = %q, want loading", bottom)
 	}
 	all := allRows(boxRows(tui.frame()), tui.height)
-	if !strings.Contains(all, "待发 · 等待压缩完成") || !strings.Contains(all, "Context 71% > threshold 70%") {
+	if !strings.Contains(all, "待发 · 等待压缩完成") || !strings.Contains(all, "Context 71% >= threshold 70%") {
 		t.Fatalf("auto-compaction frame missing pending/reason state:\n%s", all)
 	}
 	waitForCommandType(t, logPath, "compact")
@@ -526,7 +526,7 @@ func TestAutoCompactTriggersBeforeSendingWhenOverThreshold(t *testing.T) {
 	}
 }
 
-func TestAutoCompactSkipsAtOrBelowThresholdDisabledOrUnknown(t *testing.T) {
+func TestAutoCompactSkipsBelowThresholdDisabledOrUnknown(t *testing.T) {
 	cases := []struct {
 		name      string
 		threshold int
@@ -534,7 +534,6 @@ func TestAutoCompactSkipsAtOrBelowThresholdDisabledOrUnknown(t *testing.T) {
 		known     bool
 		text      string
 	}{
-		{"equal-threshold", 70, 89600, true, "equal sends"},
 		{"below-threshold", 70, 88320, true, "below sends"},
 		{"disabled", 0, 122880, true, "disabled sends"},
 		{"unknown-context", 70, 122880, false, "unknown sends"},

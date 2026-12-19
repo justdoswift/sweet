@@ -232,7 +232,7 @@ func TestSlashPanelRendersAndMouseClickRunsCommand(t *testing.T) {
 	ui := &tui{width: 80, height: 24, model: "pi", input: []rune("/"), cursor: 1}
 	out := ui.frame()
 	plain := stripANSI(out)
-	for _, want := range []string{"Commands", "/model", "/compact", "Tab complete"} {
+	for _, want := range []string{"Commands", "/model", "/compact", "/autocompact", "/stats", "Tab complete"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("slash panel missing %q in frame:\n%s", want, plain)
 		}

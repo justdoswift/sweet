@@ -28,10 +28,9 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "thinking", Description: "Set or cycle thinking level", ArgHint: "[level]", Builtin: true},
 	{Name: "new", Description: "Start a new session", Builtin: true},
 	{Name: "compact", Description: "Compact conversation context", ArgHint: "[instructions]", Builtin: true},
+	{Name: "autocompact", Description: "Auto-compact when context reaches a threshold", ArgHint: "[percent|off]", Builtin: true},
 	{Name: "tools", Description: "Show or hide tool call summaries", ArgHint: "[on|off]", Builtin: true},
-	{Name: "session", Description: "Toggle session statistics", Builtin: true},
 	{Name: "stats", Description: "Toggle session statistics", Builtin: true},
-	{Name: "autocompact", Description: "Auto-compact context when usage exceeds a threshold", ArgHint: "[percent|off]", Builtin: true},
 	{Name: "copy", Description: "Copy last assistant response", Builtin: true},
 	{Name: "name", Description: "Set session display name", ArgHint: "<name>", Builtin: true},
 	{Name: "export", Description: "Export session as HTML", ArgHint: "[path]", Builtin: true},
@@ -224,6 +223,13 @@ func (t *tui) handleSlashSubmit(text string) bool {
 			return true
 		}
 	}
+	// /session is kept as a compatibility alias for /stats without taking a
+	// palette row.
+	if strings.EqualFold(name, "session") {
+		t.clearSlashInput()
+		t.runBuiltinSlash("session", args)
+		return true
+	}
 	for _, c := range t.slashCommandList() {
 		if !c.Builtin && strings.EqualFold(c.Name, name) {
 			return false
@@ -315,7 +321,8 @@ func (t *tui) runBuiltinSlash(name, args string) {
 }
 
 // runAutoCompactSlash shows or changes the context-usage threshold checked
-// before a submitted message is sent. Zero disables auto compaction.
+// after each settled turn and before a submitted message is sent. Zero
+// disables auto compaction.
 func (t *tui) runAutoCompactSlash(args string) {
 	arg := strings.ToLower(strings.TrimSpace(args))
 	if arg == "" {
@@ -346,6 +353,7 @@ func (t *tui) runAutoCompactSlash(args string) {
 		return
 	}
 	t.addSlashNote(fmt.Sprintf("Auto-compact threshold: %d%%", n))
+	t.maybeAutoCompact()
 }
 
 // runToolsSlash shows or hides the tool-call summary rows and saves the

@@ -1915,6 +1915,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.nestedStarts = map[string]nestedToolStart{}
 		t.streamIdx, t.thinkIdx = -1, -1
 		t.drainQueued()
+		t.maybeAutoCompactAfterTurn(ev)
 	}
 }
 
