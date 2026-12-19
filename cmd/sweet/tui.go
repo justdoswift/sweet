@@ -88,6 +88,7 @@ type keyKind int
 const (
 	keyRune keyKind = iota
 	keyEnter
+	keyNewline
 	keyBackspace
 	keyDelete
 	keyLeft
@@ -316,8 +317,8 @@ func runTUI(client *sweet.Client, fusion bool) int {
 
 	// SGR mouse reporting: clicks toggle the pinned tool group and the wheel
 	// scrolls the transcript.
-	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1002h\x1b[?1006h\x1b[?2004h")
-	defer fmt.Print("\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l")
+	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[>1u")
+	defer fmt.Print("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l")
 	t.size()
 	t.draw()
 	ticker := time.NewTicker(time.Second)
@@ -500,6 +501,12 @@ func readKeys(f *os.File, out chan<- keyEvent) {
 					buf = rest[i+len(pasteEnd):]
 					continue
 				}
+				if len(buf) >= 2 && (buf[1] == '\r' || buf[1] == '\n') {
+					// Alt/Option+Enter: ESC followed by Enter inserts a newline.
+					buf = buf[2:]
+					out <- keyEvent{kind: keyNewline}
+					continue
+				}
 				if len(buf) == 1 {
 					if waitShort(40 * time.Millisecond) {
 						continue
@@ -549,8 +556,17 @@ func readKeys(f *os.File, out chan<- keyEvent) {
 			if b < 0x20 {
 				buf = buf[1:]
 				switch b {
-				case '\r', '\n':
-					out <- keyEvent{kind: keyEnter}
+				case '\r':
+					if len(buf) > 0 && buf[0] == '\n' {
+						buf = buf[1:]
+						out <- keyEvent{kind: keyNewline}
+					} else {
+						out <- keyEvent{kind: keyEnter}
+					}
+				case '\n':
+					// LF (including Ctrl+J and pasted multi-line text) inserts a
+					// newline; Enter normally arrives as CR.
+					out <- keyEvent{kind: keyNewline}
 				case 0x09:
 					out <- keyEvent{kind: keyTab}
 				case 0x08:
@@ -617,6 +633,14 @@ func escapeKey(seq string) (keyKind, bool) {
 	if seq == "" {
 		return 0, false
 	}
+	if strings.HasSuffix(seq, "u") {
+		// Kitty/CSI-u and other enhanced keyboard protocols encode modified
+		// Enter as CSI 13;<modifier>u.
+		parts := strings.Split(strings.TrimSuffix(seq, "u"), ";")
+		if len(parts) >= 2 && parts[0] == "13" {
+			return keyNewline, true
+		}
+	}
 	if seq[len(seq)-1] != '~' {
 		switch seq[len(seq)-1] {
 		case 'A':
@@ -646,6 +670,14 @@ func escapeKey(seq string) (keyKind, bool) {
 		return keyPgUp, true
 	case "6":
 		return keyPgDn, true
+	case "13":
+		return keyNewline, true
+	case "27":
+		// xterm modifyOtherKeys: CSI 27;<modifier>;13~
+		parts := strings.Split(strings.TrimSuffix(seq, "~"), ";")
+		if len(parts) >= 3 && parts[2] == "13" {
+			return keyNewline, true
+		}
 	}
 	return 0, false
 }
@@ -707,6 +739,8 @@ func (t *tui) onKey(k keyEvent) {
 		t.slashInputChanged()
 	case keyEnter:
 		t.submit()
+	case keyNewline:
+		t.insertText("\n")
 	case keyBackspace:
 		if t.cursor > 0 {
 			t.input = append(t.input[:t.cursor-1], t.input[t.cursor:]...)
@@ -1392,7 +1426,7 @@ func (t *tui) send(text string, images []sweet.Image) {
 	}
 	t.trace.note("user_"+kind, map[string]any{"text": text, "images": len(images)})
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), promptWaitTimeout())
 		defer cancel()
 		var resp sweet.Record
 		var err error
@@ -2251,10 +2285,7 @@ func (t *tui) frame() string {
 	if inputW < 1 {
 		inputW = 1
 	}
-	inputLines := wrapInput(t.input, inputW)
-	if len(inputLines) > 6 {
-		inputLines = inputLines[len(inputLines)-6:]
-	}
+	inputLines, _, cursorRowInInput, cursorColInInput := inputWindow(t.input, inputW, t.cursor, 3)
 	attachments := t.attachmentLabels(inputW)
 	inputBottom := h - 1
 	inputTop := inputBottom - len(inputLines) + 1
@@ -2491,7 +2522,7 @@ func (t *tui) frame() string {
 			buf.WriteString("\x1b[0m")
 		}
 	}
-	curRow, curCol := inputCursor(inputLines, t.cursor)
+	curRow, curCol := cursorRowInInput, cursorColInInput
 	cursorRow := inputTop + curRow
 	cursorCol := left + 5 + curCol
 	if cursorRow < 1 {
@@ -2882,6 +2913,95 @@ func wrapInput(rs []rune, innerW int) [][]rune {
 	}
 	lines = append(lines, cur)
 	return lines
+}
+
+func inputCursorForInput(rs []rune, innerW, cursor, visible int) (row, col int) {
+	if innerW < 1 {
+		innerW = 1
+	}
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(rs) {
+		cursor = len(rs)
+	}
+	type seg struct{ start, end int }
+	segs := make([]seg, 0, len(rs)/innerW+2)
+	start, curW, lineLen := 0, 0, 0
+	for i, r := range rs {
+		if r == '\n' {
+			segs = append(segs, seg{start, i})
+			start, curW, lineLen = i+1, 0, 0
+			continue
+		}
+		rw := sweet.RuneWidth(r)
+		if rw < 0 {
+			rw = 0
+		}
+		if curW+rw > innerW && lineLen > 0 {
+			segs = append(segs, seg{start, i})
+			start, curW, lineLen = i, 0, 0
+		}
+		curW += rw
+		lineLen++
+	}
+	segs = append(segs, seg{start, len(rs)})
+	total := len(segs)
+	cursorRow, cursorCol := total-1, 0
+	for i, s := range segs {
+		if cursor < s.start {
+			break
+		}
+		if cursor <= s.end {
+			if cursor == s.end && i < total-1 && !(s.end < len(rs) && rs[s.end] == '\n') {
+				cursorRow, cursorCol = i+1, 0
+				break
+			}
+			w := 0
+			for _, r := range rs[s.start:cursor] {
+				rw := sweet.RuneWidth(r)
+				if rw < 0 {
+					rw = 0
+				}
+				w += rw
+			}
+			cursorRow, cursorCol = i, w
+			break
+		}
+	}
+	offset := 0
+	if visible > 0 && total > visible {
+		offset = total - visible
+	}
+	row = cursorRow - offset
+	if visible > 0 && row < 0 {
+		row, col = 0, 0
+		return row, col
+	}
+	if visible > 0 && row >= visible {
+		row = visible - 1
+	}
+	return row, cursorCol
+}
+
+// inputWindow returns the lines visible in the composer (at most maxLines),
+// the absolute line offset of that window, and the cursor position within it.
+// The window follows the cursor so editing earlier lines remains visible.
+func inputWindow(rs []rune, innerW, cursor, maxLines int) (lines [][]rune, start, row, col int) {
+	lines = wrapInput(rs, innerW)
+	absRow, absCol := inputCursorForInput(rs, innerW, cursor, 0)
+	total := len(lines)
+	if maxLines > 0 && total > maxLines {
+		start = absRow - maxLines + 1
+		if start < 0 {
+			start = 0
+		}
+		if start > total-maxLines {
+			start = total - maxLines
+		}
+		lines = lines[start : start+maxLines]
+	}
+	return lines, start, absRow - start, absCol
 }
 
 func inputCursor(lines [][]rune, cursor int) (row, col int) {

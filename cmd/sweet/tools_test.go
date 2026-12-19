@@ -317,28 +317,33 @@ func TestWithPlanDEnvReplacesInheritedValue(t *testing.T) {
 	}
 }
 
-func TestWithPlanVariantEnvReplacesInheritedValue(t *testing.T) {
-	env := withPlanVariantEnv([]string{"HOME=/x", "SWEET_PLAN_VARIANT=f", "TERM=x"}, "E")
-	want := map[string]string{"HOME": "/x", "TERM": "x", "SWEET_PLAN_VARIANT": "e"}
-	got := map[string]string{}
-	for _, kv := range env {
-		k, v, ok := strings.Cut(kv, "=")
-		if ok {
-			got[k] = v
+func TestWithHarnessVersionEnvReplacesInheritedValue(t *testing.T) {
+	cases := []struct{ version, planVariant, wantVersion, wantPlan string }{
+		{"0.0.1", "", "0.0.1", "f"},
+		{"0.0.2", "", "0.0.2", "f2"},
+		{"0.0.1", "f2", "0.0.1", "f"},
+		{"", "f", "0.0.1", "f"},
+		{"", "f2", "0.0.2", "f2"},
+		{"", "", "0.0.2", "f2"},
+		{"f2", "", "0.0.2", "f2"},
+	}
+	for _, tc := range cases {
+		env := withHarnessVersionEnv([]string{"HOME=/x", "SWEET_HARNESS_VERSION=0.0.1", "SWEET_PLAN_VARIANT=f", "TERM=x"}, tc.version, tc.planVariant)
+		want := map[string]string{"HOME": "/x", "TERM": "x", "SWEET_HARNESS_VERSION": tc.wantVersion, "SWEET_PLAN_VARIANT": tc.wantPlan}
+		got := map[string]string{}
+		for _, kv := range env {
+			k, v, ok := strings.Cut(kv, "=")
+			if ok {
+				got[k] = v
+			}
 		}
-	}
-	if len(got) != len(want) {
-		t.Fatalf("env = %v, want %v", env, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("env %s = %q, want %q", k, got[k], v)
+		if len(got) != len(want) {
+			t.Fatalf("version=%q variant=%q env = %v, want %v", tc.version, tc.planVariant, env, want)
 		}
-	}
-	cleared := withPlanVariantEnv(env, "")
-	for _, kv := range cleared {
-		if strings.HasPrefix(kv, "SWEET_PLAN_VARIANT=") {
-			t.Fatalf("clearing variant left %q", kv)
+		for k, v := range want {
+			if got[k] != v {
+				t.Errorf("version=%q variant=%q env %s = %q, want %q", tc.version, tc.planVariant, k, got[k], v)
+			}
 		}
 	}
 }
@@ -366,5 +371,16 @@ func TestTUIRecordsEventsInTrace(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"type":"agent_settled"`) {
 		t.Fatalf("TUI trace did not record the event: %s", data)
+	}
+}
+
+func TestPromptWaitTimeoutFollowsBudget(t *testing.T) {
+	t.Setenv("SWEET_TIME_BUDGET_SEC", "")
+	if got := promptWaitTimeout(); got != 2*time.Minute {
+		t.Fatalf("default timeout = %v, want 2m", got)
+	}
+	t.Setenv("SWEET_TIME_BUDGET_SEC", "300")
+	if got := promptWaitTimeout(); got != 315*time.Second {
+		t.Fatalf("budget timeout = %v, want 315s", got)
 	}
 }

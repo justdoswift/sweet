@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,8 +40,9 @@ func main() {
 	dir := fs.String("cwd", "", "working directory")
 	noHarness := fs.Bool("no-harness", false, "start pi without the sweet harness extensions")
 	fusion := fs.Bool("fusion", false, "start in Fusion orchestrator mode (lead plans and delegates to helper subagents)")
-	planD := fs.Bool("plan-d", true, "use Plan D tool layer (default; set --plan-d=false for the original tools)")
-	planVariant := fs.String("plan-variant", "f", "reasoning prompt variant on top of Plan D: d, e or f (default f)")
+	planD := fs.Bool("plan-d", true, "use Sweet tool layer (default; set --plan-d=false for Pi's original tools)")
+	harnessVersion := fs.String("harness-version", "", "harness version: 0.0.1 (rollback) or 0.0.2 (default)")
+	planVariant := fs.String("plan-variant", "", "legacy alias: f = 0.0.1, f2 = 0.0.2")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -73,7 +75,7 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
-	env := withPlanVariantEnv(withFusionEnv(withPlanDEnv(withoutGexiEventsEnv(os.Environ()), *planD), *fusion), *planVariant)
+	env := withHarnessVersionEnv(withFusionEnv(withPlanDEnv(withoutGexiEventsEnv(os.Environ()), *planD), *fusion), *harnessVersion, *planVariant)
 	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: env})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sweet:", err)
@@ -102,7 +104,7 @@ func withFusionEnv(env []string, on bool) []string {
 }
 
 // withPlanDEnv sets SWEET_PLAN_D for the Pi child according to --plan-d.
-// Plan D is the default, so disabling it writes an explicit 0.
+// The Sweet tool layer is the default, so disabling it writes an explicit 0.
 func withPlanDEnv(env []string, on bool) []string {
 	out := withoutEnv(env, "SWEET_PLAN_D")
 	if on {
@@ -111,18 +113,42 @@ func withPlanDEnv(env []string, on bool) []string {
 	return append(out, "SWEET_PLAN_D=0")
 }
 
-// withPlanVariantEnv selects Plan E or Plan F reasoning guidance on top of
-// Plan D, replacing any inherited variant.
-func withPlanVariantEnv(env []string, variant string) []string {
-	out := withoutEnv(env, "SWEET_PLAN_VARIANT")
-	switch strings.ToLower(strings.TrimSpace(variant)) {
-	case "e":
-		return append(out, "SWEET_PLAN_VARIANT=e")
-	case "f":
-		return append(out, "SWEET_PLAN_VARIANT=f")
+// normalizeHarnessVersion maps explicit harness versions and legacy Plan F
+// variant aliases to the two preserved versions. Empty means not set.
+func normalizeHarnessVersion(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0.0.1", "1", "f", "f1":
+		return "0.0.1"
+	case "0.0.2", "2", "f2":
+		return "0.0.2"
 	default:
-		return out
+		return ""
 	}
+}
+
+// withHarnessVersionEnv selects one of the preserved harness versions for the
+// Pi child. --harness-version wins; otherwise legacy --plan-variant f/f2 maps
+// to 0.0.1/0.0.2; an unset value defaults to current 0.0.2.
+func withHarnessVersionEnv(env []string, harnessVersion, planVariant string) []string {
+	out := withoutEnv(withoutEnv(env, "SWEET_HARNESS_VERSION"), "SWEET_PLAN_VARIANT")
+	v := normalizeHarnessVersion(harnessVersion)
+	if v == "" {
+		switch strings.ToLower(strings.TrimSpace(planVariant)) {
+		case "f":
+			v = "0.0.1"
+		case "f2":
+			v = "0.0.2"
+		default:
+			v = "0.0.2"
+		}
+	}
+	out = append(out, "SWEET_HARNESS_VERSION="+v)
+	if v == "0.0.1" {
+		out = append(out, "SWEET_PLAN_VARIANT=f")
+	} else {
+		out = append(out, "SWEET_PLAN_VARIANT=f2")
+	}
+	return out
 }
 
 func withoutEnv(env []string, key string) []string {
@@ -327,8 +353,23 @@ func truncate(s string, max int) string {
 
 // runOnce sends one prompt, streams the answer, and returns when the run
 // settles.
+// promptWaitTimeout bounds how long a prompt/steer RPC may take to answer.
+// The agent can think for a while before Pi acknowledges it, so follow the
+// configured task budget plus a small grace; tests and interactive use
+// without a budget get two minutes instead of a hard 30 seconds.
+func promptWaitTimeout() time.Duration {
+	const fallback = 2 * time.Minute
+	const grace = 15 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("SWEET_TIME_BUDGET_SEC")); raw != "" {
+		if sec, err := strconv.ParseFloat(raw, 64); err == nil && sec > 0 {
+			return time.Duration(sec*float64(time.Second)) + grace
+		}
+	}
+	return fallback
+}
+
 func runOnce(client *sweet.Client, prompt string) int {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), promptWaitTimeout())
 	resp, err := client.Prompt(ctx, prompt)
 	cancel()
 	if err != nil {
@@ -411,7 +452,7 @@ func runPlainREPL(client *sweet.Client) int {
 				prompt()
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), promptWaitTimeout())
 			var resp sweet.Record
 			var err error
 			if busy {

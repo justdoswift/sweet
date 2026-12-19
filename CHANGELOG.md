@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.16
+
+- 输入框支持多行输入：Enter 提交，Shift+Enter、Alt/Option+Enter 或 Ctrl+J 插入换行，输入框最多显示 3 行并随光标滚动。
+- 粘贴带换行的文本会保留为一条多行消息，不再拆成多条发送。
+- Agent 的默认 harness 升级为 0.0.2，修复 setup 预算在未设置比例时被算成 0、导致安装/下载命令被误判的问题。
+- 保留 0.0.1 harness，可用 `--harness-version=0.0.1` 随时切回；版本说明见 `sweet/harness/VERSIONS.md`。
+- codemode 脚本默认增加 120 秒超时保护，可用 `SWEET_CODEMODE_TIMEOUT_MS` 调整，脚本异常时不再一直等待。
+- 等待长任务首次响应超过 30 秒时不再被提前中断。
+- Plan D/E/G 旧提示词已归档，不再加载；默认提示词仍为 Plan F。
+
 ## 0.0.15
 
 - 修复设置 › Agent 的 Sweet 统计把嵌套工具重复计时、重复计数的问题。

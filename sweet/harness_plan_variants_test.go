@@ -10,15 +10,19 @@ import (
 	"time"
 )
 
-// TestPlanVariantPrompts: Plan F is the default Plan D companion; Plan E and
-// Plan D-only are selected with SWEET_PLAN_VARIANT=e|d.
+// TestPlanVariantPrompts: Plan F is the only active reasoning prompt on top
+// of the Sweet tool layer. Legacy variant names resolve to Plan F; archived
+// Plan D, E and G prompts are never injected.
 func TestPlanVariantPrompts(t *testing.T) {
 	piPath, err := exec.LookPath("pi")
 	if err != nil {
 		t.Skip("pi is not on PATH")
 	}
-	const planE = "尽量减少思考 token。只进行必要的推理。不要循环、重新评估正确的想法，或生成冗长的理论讨论。优先采取行动并验证，而不是无休止地斟酌。思考和最终回复都要简洁。"
+	const planFSection = "## Plan F reasoning guidance"
 	const planF = "在执行任何会改变状态或涉及外部操作的动作之前，先阅读所有适用的标准操作流程、政策和约束条件。尽量减少思考 token：不要循环思考，也不要重新评估已经确定的决策。在给出最终回复之前，对每一项进行一次简短检查，确认没有遗漏任何规则、例外情况或边界情况。保持回复简洁。"
+	const archivedD = "## Plan D tool behavior"
+	const archivedE = "尽量减少思考 token。只进行必要的推理。不要循环、重新评估正确的想法，或生成冗长的理论讨论。"
+	const archivedG = "## Plan G task-solving loop"
 	cases := []struct {
 		name    string
 		variant string
@@ -26,18 +30,20 @@ func TestPlanVariantPrompts(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{"default-plan-f", "", "1", []string{"sweet_plan_d", planF}, []string{planE}},
-		{"plan-d", "d", "1", []string{"sweet_plan_d"}, []string{"sweet_plan_variant", planE, planF}},
-		{"plan-e", "e", "1", []string{"sweet_plan_d", planE}, []string{planF}},
-		{"plan-f", "f", "1", []string{"sweet_plan_d", planF}, []string{planE}},
-		{"plan-e-requires-d", "e", "0", nil, []string{"sweet_plan_variant", planE, planF}},
+		{"default-plan-f", "", "1", []string{"sweet_plan_variant", planFSection, planF}, []string{archivedD, archivedE, archivedG}},
+		{"plan-f", "f", "1", []string{"sweet_plan_variant", planFSection, planF}, []string{archivedD, archivedE, archivedG}},
+		{"candidate-f2", "f2", "1", []string{"sweet_plan_variant", planFSection, planF}, []string{archivedD, archivedE, archivedG}},
+		{"legacy-d-falls-back-to-f", "d", "1", []string{"sweet_plan_variant", planF}, []string{archivedD, archivedE, archivedG}},
+		{"legacy-e-falls-back-to-f", "e", "1", []string{"sweet_plan_variant", planF}, []string{archivedD, archivedE, archivedG}},
+		{"legacy-g-falls-back-to-f", "g", "1", []string{"sweet_plan_variant", planF}, []string{archivedD, archivedE, archivedG}},
+		{"plan-f-requires-tools", "f", "0", nil, []string{"sweet_plan_variant", planFSection, archivedD, archivedE, archivedG}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			workDir := t.TempDir()
-			fake := newPlanDFakeProvider(t, "text('ok')")
+			fake := newToolLayerFakeProvider(t, "text('ok')")
 			agentDir := writeFakeAgentDir(t, fake.srv.URL)
-			if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"codemode":{"mode":"only"},"defaultTools":["+codemode"]}`), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte("{\"codemode\":{\"mode\":\"only\"},\"defaultTools\":[\"+codemode\"]}"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
@@ -82,7 +88,7 @@ func TestPlanVariantPrompts(t *testing.T) {
 					t.Errorf("system prompt missing %q", want)
 				}
 			}
-			for _, bad := range tc.notWant {
+			for _, bad := range append(tc.notWant, "sweet_plan_d", archivedD) {
 				if strings.Contains(sys, bad) {
 					t.Errorf("system prompt unexpectedly contains %q", bad)
 				}

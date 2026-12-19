@@ -1,9 +1,10 @@
 /**
- * Plan D: Sweet's Plan A harness with oppi's tool layer ported in.
+ * Sweet's tool layer: the improved bash/read/edit/write tools used by the
+ * default harness (Plan G). Set SWEET_PLAN_D=0 (sweet --plan-d=false) to use
+ * Pi's original tools instead. Plan D's old prompt is archived under
+ * sweet/harness/archive/plan-d.md and is not loaded.
  *
- * Plan D is Sweet's default harness: Sweet's Plan A prompt/progress/subagent
- * sections plus oppi's tool layer. Set SWEET_PLAN_D=0 (sweet --plan-d=false)
- * to use the original tools instead. It replaces Pi's four default tools:
+ * It replaces Pi's four default tools:
  *
  *   bash   default timeout, stated in the tool description and in the result; on timeout only the
  *          foreground command is stopped, background jobs (`cmd &`, nohup, setsid, daemons) keep
@@ -62,8 +63,20 @@ function positiveEnv(name: string): number {
 	return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+function harnessVersion(): string {
+	const v = (process.env.SWEET_HARNESS_VERSION ?? "").trim().toLowerCase();
+	if (v === "0.0.1" || v === "1" || v === "f" || v === "f1") return "0.0.1";
+	if (v === "0.0.2" || v === "2" || v === "f2") return "0.0.2";
+	const legacy = (process.env.SWEET_PLAN_VARIANT ?? "").trim().toLowerCase();
+	return legacy === "f" ? "0.0.1" : "0.0.2";
+}
+
 function fractionEnv(name: string, fallback: number): number {
-	const value = Number(process.env[name] ?? "");
+	const raw = process.env[name];
+	// 0.0.2 (E1): an unset or empty fraction uses the intended default.
+	// 0.0.1 keeps its old behavior untouched so users can roll back.
+	if (harnessVersion() === "0.0.2" && (raw === undefined || raw.trim() === "")) return fallback;
+	const value = Number(raw ?? "");
 	return Number.isFinite(value) && value >= 0 && value < 1 ? value : fallback;
 }
 
@@ -109,21 +122,6 @@ function budgetBlocked(text: string, details: Record<string, unknown>) {
 		isError: true,
 	};
 }
-
-// ---------------------------------------------------------------------------------------------
-// System prompt
-// ---------------------------------------------------------------------------------------------
-
-const PLAN_D_GUIDANCE = [
-	"## Plan D tool behavior",
-	"",
-	`- bash runs each command in a fresh shell in the working directory. A command stops after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & . They keep running after the call returns.`,
-	`- Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file named in the result.`,
-	"- read returns an image with its path. edit returns the changed lines; put all changes to one file in a single call. write says what was written.",
-	"- If a time budget is active, bash commands are capped to the remaining time (leaving a final reserve) and installs/downloads share a setup budget. When a limit is hit, use existing tools and finish the required output instead of retrying.",
-	"- No one will answer questions: work until the task is fully done, verify the result once, then reply with a short summary.",
-	"- Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.",
-].join("\n");
 
 // ---------------------------------------------------------------------------------------------
 // Argument aliases: what models from other harnesses send. Unknown keys are left for Pi's validator.
@@ -358,7 +356,7 @@ const bashSchema = Type.Object({
 });
 
 // Keep Pi's codemode output shape (r.output, r.exit_code, ...) while using
-// Plan D's process and output handling underneath.
+// Sweet's tool layer's process and output handling underneath.
 const bashOutputSchema = Type.Object({
 	output: Type.String({ description: "Combined stdout and stderr" }),
 	truncated: Type.Boolean(),
@@ -534,7 +532,7 @@ function writeTool(cwd: string) {
 	};
 }
 
-export default function planD(pi: ExtensionAPI) {
+export default function sweetTools(pi: ExtensionAPI) {
 	if (process.env.SWEET_PLAN_D === "0") return;
 	if (typeof pi?.registerTool !== "function") return;
 	const cwd = process.cwd();
@@ -544,11 +542,8 @@ export default function planD(pi: ExtensionAPI) {
 	pi.registerTool(writeTool(cwd) as any);
 	if (typeof pi?.on === "function") {
 		try {
-			pi.on("before_agent_start", (event: any) => {
+			pi.on("before_agent_start", () => {
 				resetBudgetClock();
-				const sections = event?.systemPromptOptions?.sections;
-				if (!sections) return;
-				sections.sweet_plan_d = PLAN_D_GUIDANCE;
 			});
 		} catch {
 			// A Pi without prompt sections must not break the session.
