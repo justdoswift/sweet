@@ -102,3 +102,49 @@ func TestSlashToolsTogglesAndPersists(t *testing.T) {
 		t.Fatalf("invalid argument note = %+v", ui.items)
 	}
 }
+
+func TestAutoCompactThresholdPersistsAndToolsPreservesIt(t *testing.T) {
+	t.Setenv("SWEET_INSTALL_ROOT", t.TempDir())
+	ui := &tui{responses: make(chan cmdResult, 4)}
+	run := func(text string) string {
+		ui.items = nil
+		ui.input = []rune(text)
+		ui.cursor = len(ui.input)
+		ui.submit()
+		if len(ui.items) == 0 {
+			return ""
+		}
+		return ui.items[len(ui.items)-1].text
+	}
+	if note := run("/autocompact"); !strings.Contains(note, "off") {
+		t.Fatalf("default /autocompact note = %q, want off", note)
+	}
+	if note := run("/autocompact 70%"); !strings.Contains(note, "70%") {
+		t.Fatalf("/autocompact 70%% note = %q", note)
+	}
+	if ui.autoCompactPercent != 70 || loadSettings().AutoCompactPercent != 70 {
+		t.Fatalf("threshold live=%d saved=%d, want 70", ui.autoCompactPercent, loadSettings().AutoCompactPercent)
+	}
+	if note := run("/autocompact"); !strings.Contains(note, "70%") {
+		t.Fatalf("/autocompact status note = %q, want 70%%", note)
+	}
+	// Saving another preference must not erase the threshold.
+	run("/tools on")
+	prefs := loadSettings()
+	if !prefs.ShowTools || prefs.AutoCompactPercent != 70 {
+		t.Fatalf("after /tools on prefs=%+v, want showTools and threshold 70", prefs)
+	}
+	if note := run("/autocompact 120"); !strings.Contains(note, "Usage: /autocompact") {
+		t.Fatalf("invalid threshold note = %q", note)
+	}
+	if ui.autoCompactPercent != 70 || loadSettings().AutoCompactPercent != 70 {
+		t.Fatalf("invalid threshold changed setting: live=%d saved=%d", ui.autoCompactPercent, loadSettings().AutoCompactPercent)
+	}
+	if note := run("/autocompact off"); !strings.Contains(note, "off") {
+		t.Fatalf("/autocompact off note = %q", note)
+	}
+	prefs = loadSettings()
+	if ui.autoCompactPercent != 0 || prefs.AutoCompactPercent != 0 || !prefs.ShowTools {
+		t.Fatalf("after off live=%d prefs=%+v, want threshold off and tools preserved", ui.autoCompactPercent, prefs)
+	}
+}

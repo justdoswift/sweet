@@ -207,6 +207,13 @@ type tui struct {
 	thinkStarted   time.Time // when the current response (user prompt) began; runs through tools until settled
 	now            func() time.Time
 
+	compacting          bool
+	compactionStarted   time.Time
+	compactionErr       string
+	compactionAborted   bool
+	compactionEventSeen bool // a compaction_start/end event arrived for the current request
+	queued              []queuedPrompt
+
 	statsOpen      bool
 	stats          sessionStats
 	turnBase       sessionStats
@@ -237,8 +244,10 @@ type tui struct {
 	scroll         int
 	scrollTotal    int // transcript lines at the last frame, for anchoring a scrolled viewport
 
-	showTools   bool // show tool-call summary rows; off by default (persisted via /tools)
-	expandTools bool
+	showTools          bool // show tool-call summary rows; off by default (persisted via /tools)
+	autoCompactPercent int  // 0 disables; otherwise auto-compact when context usage is above this percent
+	expandTools        bool
+	theme              themeColors // semantic colors inherited from a Gexi pane, if any
 
 	// Drag selection over the painted screen; dragging copies on release.
 	selecting bool
@@ -292,7 +301,10 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	defer term.Restore(fd, oldState)
 
 	t := &tui{client: client, model: "pi", fusion: fusion, streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
-	t.showTools = loadSettings().ShowTools
+	t.theme = loadThemeColors()
+	prefs := loadSettings()
+	t.showTools = prefs.ShowTools
+	t.autoCompactPercent = prefs.AutoCompactPercent
 	t.cwd, t.branch = cwdAndBranch()
 	t.loadState()
 	reportGexiEvent("session.start", "", t.sessionID)
@@ -326,6 +338,8 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	t.draw()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	spinner := time.NewTicker(125 * time.Millisecond)
+	defer spinner.Stop()
 
 	for !t.quit {
 		select {
@@ -342,15 +356,19 @@ func runTUI(client *sweet.Client, fusion bool) int {
 		case <-winch:
 			t.size()
 		case <-interrupt:
-			if t.busy {
+			if t.busy || t.compacting {
 				t.abort()
 			} else {
 				t.quit = true
 			}
+		case <-spinner.C:
+			if !t.compacting {
+				continue
+			}
 		case <-ticker.C:
 			if t.busy {
 				t.trace.maybeWriteSummary(15 * time.Second)
-			} else {
+			} else if !t.compacting {
 				continue
 			}
 		case <-client.Done():
@@ -855,8 +873,10 @@ func (t *tui) onKey(k keyEvent) {
 		if t.scroll -= t.page(); t.scroll < 0 {
 			t.scroll = 0
 		}
+	case keyEsc:
+		t.withdrawQueuedPrompt()
 	case keyCtrlC:
-		if t.busy {
+		if t.busy || t.compacting {
 			t.abort()
 		} else {
 			t.quit = true
@@ -1477,17 +1497,30 @@ func (t *tui) submit() {
 	if strings.HasPrefix(text, "/") && t.handleSlashSubmit(text) {
 		return
 	}
-	t.history = append(t.history, text)
-	t.histIdx = len(t.history)
 	shown := text
 	if len(t.images) > 0 {
 		labels := t.attachmentLabels(1000)
 		shown = strings.Join(labels, " ") + " " + text
 	}
-	t.items = append(t.items, item{kind: itemUser, text: shown})
 	images := append([]sweet.Image(nil), t.images...)
 	t.images = nil
 	t.input, t.cursor, t.scroll = nil, 0, 0
+	if t.shouldQueuePrompt() {
+		t.enqueuePrompt(text, images, shown)
+		return
+	}
+	if t.shouldAutoCompact() {
+		t.enqueuePrompt(text, images, shown)
+		t.requestAutoCompaction()
+		return
+	}
+	t.sendSubmitted(text, images, shown)
+}
+
+func (t *tui) sendSubmitted(text string, images []sweet.Image, shown string) {
+	t.history = append(t.history, text)
+	t.histIdx = len(t.history)
+	t.items = append(t.items, item{kind: itemUser, text: shown})
 	t.streamIdx, t.thinkIdx = -1, -1
 	t.send(text, images)
 }
@@ -1567,6 +1600,7 @@ func (t *tui) onResponse(r cmdResult) {
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.firstTokenAt = time.Time{}
+			t.drainQueued()
 		}
 	}
 }
@@ -1584,11 +1618,10 @@ func (t *tui) abort() {
 func (t *tui) onEvent(ev sweet.Record) {
 	t.trace.event(ev)
 	switch ev.Type {
-	case "compaction_start", "compaction_end":
-		// Pre-compaction usage no longer describes the live context; wait for
-		// the next assistant response to report the compacted size.
-		t.contextTokens = 0
-		t.contextKnown = false
+	case "compaction_start":
+		t.startCompaction()
+	case "compaction_end":
+		t.finishCompaction(ev)
 	case "message_start":
 		var msg struct {
 			Role string `json:"role"`
@@ -1877,6 +1910,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.toolStarts = map[string]time.Time{}
 		t.nestedStarts = map[string]nestedToolStart{}
 		t.streamIdx, t.thinkIdx = -1, -1
+		t.drainQueued()
 	}
 }
 
@@ -2392,10 +2426,12 @@ func (t *tui) frame() string {
 	}
 	inputLines, _, cursorRowInInput, cursorColInInput := inputWindow(t.input, inputW, t.cursor, 3)
 	attachments := t.attachmentLabels(inputW)
+	queuedLines := t.queuedPromptLines(innerW)
 	inputBottom := h - 1
 	inputTop := inputBottom - len(inputLines) + 1
 	attachTop := inputTop - len(attachments)
-	boxTop := attachTop - 1
+	queueTop := attachTop - len(queuedLines)
+	boxTop := queueTop - 1
 	contentBottom := boxTop - 1
 	panel := t.pickerLines(contentW)
 	if t.statsOpen {
@@ -2578,6 +2614,9 @@ func (t *tui) frame() string {
 		t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
 	}
 	put(h, t.composerBottomLine(contentW))
+	for i, line := range queuedLines {
+		put(queueTop+i, boxRow(line))
+	}
 	for i, label := range attachments {
 		spans := sweet.Line{{Text: "  ", Style: "2"}, {Text: label, Style: "2"}}
 		put(attachTop+i, boxRow(spans))
@@ -2619,7 +2658,7 @@ func (t *tui) frame() string {
 	for row := 1; row <= h; row++ {
 		buf.WriteString("\x1b[" + strconv.Itoa(row) + ";1H\x1b[0m\x1b[K")
 		if line := screen[row]; len(line) > 0 {
-			buf.WriteString(clipLine(line, w).ANSI())
+			buf.WriteString(themeANSI(clipLine(line, w), t.theme))
 			buf.WriteString("\x1b[0m")
 		}
 	}

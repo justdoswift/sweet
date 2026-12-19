@@ -63,7 +63,7 @@ func TestContextBadgeFormatting(t *testing.T) {
 		{32000, 128000, false, "Context --", "2", true},
 		{0, 128000, true, "Context 0%", "", true},
 		{32000, 128000, true, "Context 25%", "", true},
-		{89600, 128000, true, "Context 70%", "33", true},
+		{89600, 128000, true, "Context 70%", "@warning", true},
 		{115200, 128000, true, "Context 90%", "31", true},
 	} {
 		tui := &tui{contextTokens: tc.tokens, contextWindow: tc.window, contextKnown: tc.known}
@@ -98,8 +98,8 @@ func TestContextTracksUsageAndCompaction(t *testing.T) {
 	}
 
 	tui.onEvent(sweet.Record{Type: "compaction_start"})
-	if got := boxRows(tui.frame())[tui.height]; !strings.Contains(got, "Context --") {
-		t.Fatalf("compaction_start bottom border = %q, want Context --", got)
+	if got := boxRows(tui.frame())[tui.height]; !strings.Contains(got, "Compacting…") || strings.Contains(got, "Context") {
+		t.Fatalf("compaction_start bottom border = %q, want Compacting… instead of Context", got)
 	}
 	tui.onEvent(sweet.Record{Type: "compaction_end"})
 	if got := boxRows(tui.frame())[tui.height]; !strings.Contains(got, "Context --") {

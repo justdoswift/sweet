@@ -13,6 +13,9 @@ import (
 // them on.
 type settings struct {
 	ShowTools bool `json:"showTools"`
+	// AutoCompactPercent is the context-usage threshold checked when a
+	// message is submitted. Zero disables automatic compaction.
+	AutoCompactPercent int `json:"autoCompactPercent,omitempty"`
 }
 
 // settingsPath is settings.json beside Sweet's versions and logs. It follows
@@ -40,7 +43,16 @@ func loadSettings() settings {
 	if json.Unmarshal(data, &s) != nil {
 		return settings{}
 	}
+	if s.AutoCompactPercent < 1 || s.AutoCompactPercent > 99 {
+		s.AutoCompactPercent = 0
+	}
 	return s
+}
+
+// saveCurrentSettings persists the live TUI preferences without dropping any
+// fields owned by another setting.
+func (t *tui) saveCurrentSettings() error {
+	return saveSettings(settings{ShowTools: t.showTools, AutoCompactPercent: t.autoCompactPercent})
 }
 
 // saveSettings writes Sweet's preferences, creating the install root if this

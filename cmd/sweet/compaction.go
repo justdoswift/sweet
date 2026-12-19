@@ -1,0 +1,284 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/justdoswift/sweet/sweet"
+)
+
+// queuedPrompt is a message submitted while compaction was running. It keeps
+// both the text and image attachments so it can be withdrawn back into the
+// composer unchanged or sent as a normal prompt later.
+type queuedPrompt struct {
+	text   string
+	shown  string
+	images []sweet.Image
+}
+
+type compactionEndPayload struct {
+	Reason       string `json:"reason"`
+	Aborted      bool   `json:"aborted"`
+	WillRetry    bool   `json:"willRetry"`
+	ErrorMessage string `json:"errorMessage"`
+	Result       *struct {
+		Summary string `json:"summary"`
+	} `json:"result"`
+}
+
+func (t *tui) startCompaction() {
+	t.compacting = true
+	t.compactionStarted = t.clockNow()
+	t.compactionErr = ""
+	t.compactionAborted = false
+	t.compactionEventSeen = true
+	if t.statusOverride == "Aborting" {
+		t.statusOverride = ""
+	}
+	// Pre-compaction usage no longer describes the live context; wait for
+	// the next assistant response to report the compacted size.
+	t.contextTokens = 0
+	t.contextKnown = false
+}
+
+func (t *tui) finishCompaction(ev sweet.Record) {
+	var p compactionEndPayload
+	if len(ev.Raw) > 0 {
+		_ = json.Unmarshal(ev.Raw, &p)
+	}
+	t.compactionEventSeen = true
+	if p.Aborted || p.WillRetry || strings.TrimSpace(p.ErrorMessage) != "" {
+		reason := strings.TrimSpace(p.ErrorMessage)
+		if reason == "" {
+			switch {
+			case p.Aborted:
+				reason = "cancelled"
+			case p.WillRetry:
+				reason = "will retry"
+			default:
+				reason = "unknown error"
+			}
+		}
+		t.setCompactionFailure(reason, p.Aborted)
+		return
+	}
+	t.compacting = false
+	t.compactionStarted = time.Time{}
+	t.contextTokens = 0
+	t.contextKnown = false
+	t.compactionErr = ""
+	t.compactionAborted = false
+	t.drainQueued()
+}
+
+// setCompactionFailure records a terminal compaction failure and keeps any
+// pending prompts paused until a retry succeeds or they are withdrawn.
+func (t *tui) setCompactionFailure(reason string, aborted bool) {
+	t.compacting = false
+	t.compactionStarted = time.Time{}
+	t.contextTokens = 0
+	t.contextKnown = false
+	t.compactionErr = reason
+	t.compactionAborted = aborted
+	if t.statusOverride == "Aborting" {
+		t.statusOverride = ""
+	}
+	lower := strings.ToLower(reason)
+	note := reason
+	if aborted {
+		if reason == "cancelled" {
+			note = "Compaction cancelled"
+		} else if !strings.HasPrefix(lower, "compaction ") {
+			note = "Compaction cancelled: " + reason
+		}
+	} else if !strings.HasPrefix(lower, "compaction ") {
+		note = "Compaction failed: " + reason
+	}
+	t.items = append(t.items, item{kind: itemNote, text: note})
+	if len(t.queued) > 0 {
+		t.items = append(t.items, item{kind: itemNote, text: fmt.Sprintf("%d 条待发消息未发送；可重试 /compact，或在输入框为空时按 Esc 撤回最后一条。", len(t.queued))})
+	}
+}
+
+func (t *tui) failCompactionRequest(reason string) {
+	if !t.compacting || t.compactionEventSeen || t.compactionErr != "" {
+		return
+	}
+	t.setCompactionFailure(reason, false)
+}
+
+func (t *tui) enqueuePrompt(text string, images []sweet.Image, shown string) {
+	t.queued = append(t.queued, queuedPrompt{text: text, shown: shown, images: images})
+	t.trace.note("user_queued", map[string]any{"text": text, "images": len(images), "queued": len(t.queued)})
+}
+
+// shouldAutoCompact checks the usage shown in the composer against the
+// configured threshold. Unknown usage, an active turn, or a previous
+// compaction failure never triggers another compaction behind the user's back.
+func (t *tui) shouldAutoCompact() bool {
+	if t.autoCompactPercent < 1 || t.autoCompactPercent > 99 || t.busy || t.compacting || t.compactionErr != "" || t.client == nil {
+		return false
+	}
+	percent, ok := t.contextPercent()
+	return ok && percent > t.autoCompactPercent
+}
+
+// requestAutoCompaction starts a compaction before the just-submitted prompt
+// is sent. The prompt is already queued; compaction_start/end drive the
+// loading state and drainQueued sends it only after a successful compaction.
+func (t *tui) requestAutoCompaction() {
+	if t.client == nil {
+		return
+	}
+	percent, _ := t.contextPercent()
+	t.compacting = true
+	t.compactionStarted = t.clockNow()
+	t.compactionErr = ""
+	t.compactionAborted = false
+	t.compactionEventSeen = false
+	if t.statusOverride == "Aborting" {
+		t.statusOverride = ""
+	}
+	t.contextTokens = 0
+	t.contextKnown = false
+	t.trace.note("auto_compact_request", map[string]any{"context_percent": percent, "threshold_percent": t.autoCompactPercent})
+	t.addSlashNote(fmt.Sprintf("Context %d%% > threshold %d%% — compacting automatically…", percent, t.autoCompactPercent))
+	t.callSlash("compact", map[string]any{"type": "compact"}, 120*time.Second, "auto")
+}
+
+// compactionBadge replaces the context percentage on the composer's bottom
+// border while compaction runs, and reports the terminal failure afterward.
+func (t *tui) compactionBadge() (label, style string, ok bool) {
+	if t.compacting {
+		elapsed := time.Duration(0)
+		if !t.compactionStarted.IsZero() {
+			elapsed = t.clockNow().Sub(t.compactionStarted)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+		}
+		spinner := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+		frame := int(elapsed/(125*time.Millisecond)) % len(spinner)
+		return fmt.Sprintf("%c Compacting… · %ds", spinner[frame], int(elapsed/time.Second)), "36", true
+	}
+	if t.compactionErr != "" {
+		if t.compactionAborted {
+			return "Compaction cancelled", "31", true
+		}
+		return "Compaction failed", "31", true
+	}
+	return "", "", false
+}
+
+func (t *tui) shouldQueuePrompt() bool {
+	if t.compacting {
+		return true
+	}
+	// A failed compaction keeps queued messages paused so they are never sent
+	// unexpectedly. New submissions join the same queue until it is withdrawn
+	// or a retried compaction succeeds.
+	return t.compactionErr != "" && len(t.queued) > 0 && !t.busy
+}
+
+func (t *tui) withdrawQueuedPrompt() bool {
+	if len(t.queued) == 0 || len(t.input) > 0 || len(t.images) > 0 {
+		return false
+	}
+	last := t.queued[len(t.queued)-1]
+	t.queued = t.queued[:len(t.queued)-1]
+	t.input = []rune(last.text)
+	t.cursor = len(t.input)
+	t.images = append([]sweet.Image(nil), last.images...)
+	t.scroll = 0
+	t.slashInputChanged()
+	t.trace.note("user_queue_withdrawn", map[string]any{"text": last.text, "images": len(last.images)})
+	return true
+}
+
+func (t *tui) drainQueued() {
+	if t.compacting || t.busy || t.compactionErr != "" || len(t.queued) == 0 {
+		return
+	}
+	next := t.queued[0]
+	t.queued = t.queued[1:]
+	t.sendSubmitted(next.text, next.images, next.shown)
+}
+
+func oneLinePreview(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func fitPreview(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if sweet.DisplayWidth(s) <= maxWidth {
+		return s
+	}
+	return truncateDisplay(s, maxWidth)
+}
+
+// queuedPromptLines draws the pending queue inside the composer above the
+// editable input. innerW is the usable width between the box sides.
+func (t *tui) queuedPromptLines(innerW int) []sweet.Line {
+	if len(t.queued) == 0 {
+		return nil
+	}
+	if innerW < 1 {
+		innerW = 1
+	}
+	n := len(t.queued)
+	var state string
+	switch {
+	case t.compacting:
+		if n > 1 {
+			state = fmt.Sprintf("待发 %d 条 · 等待压缩完成", n)
+		} else {
+			state = "待发 · 等待压缩完成"
+		}
+	case t.compactionErr != "":
+		if n > 1 {
+			state = fmt.Sprintf("待发 %d 条 · 等待重试压缩", n)
+		} else {
+			state = "待发 · 等待重试压缩"
+		}
+	default:
+		if n > 1 {
+			state = fmt.Sprintf("待发 %d 条 · 等待发送", n)
+		} else {
+			state = "待发 · 等待发送"
+		}
+	}
+	hint := " · Esc 撤回"
+	header := state
+	prefix := sweet.Line{{Text: "⏳ ", Style: "36"}}
+	prefixW := spansWidth(prefix)
+	avail := innerW - prefixW
+	if avail < 1 {
+		avail = 1
+	}
+	if sweet.DisplayWidth(header)+sweet.DisplayWidth(hint) <= avail {
+		header += hint
+	}
+	line := append(sweet.Line{}, prefix...)
+	line = append(line, sweet.Span{Text: fitPreview(header, avail), Style: "36"})
+	lines := []sweet.Line{line}
+	show := n
+	if show > 2 {
+		show = 2
+	}
+	for i := 0; i < show; i++ {
+		preview := oneLinePreview(t.queued[i].shown)
+		lines = append(lines, sweet.Line{
+			{Text: "  › ", Style: "2"},
+			{Text: fitPreview(preview, innerW-4)},
+		})
+	}
+	if n > show {
+		more := fmt.Sprintf("  … +%d 条待发", n-show)
+		lines = append(lines, sweet.Line{{Text: fitPreview(more, innerW), Style: "2"}})
+	}
+	return lines
+}

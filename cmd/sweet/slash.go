@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "tools", Description: "Show or hide tool call summaries", ArgHint: "[on|off]", Builtin: true},
 	{Name: "session", Description: "Toggle session statistics", Builtin: true},
 	{Name: "stats", Description: "Toggle session statistics", Builtin: true},
+	{Name: "autocompact", Description: "Auto-compact context when usage exceeds a threshold", ArgHint: "[percent|off]", Builtin: true},
 	{Name: "copy", Description: "Copy last assistant response", Builtin: true},
 	{Name: "name", Description: "Set session display name", ArgHint: "<name>", Builtin: true},
 	{Name: "export", Description: "Export session as HTML", ArgHint: "[path]", Builtin: true},
@@ -261,11 +263,17 @@ func (t *tui) runBuiltinSlash(name, args string) {
 	case "new":
 		t.callSlash("new", map[string]any{"type": "new_session"}, 15*time.Second, "")
 	case "compact":
+		if t.compacting {
+			t.addSlashNote("Compaction already in progress")
+			return
+		}
 		cmd := map[string]any{"type": "compact"}
 		if args != "" {
 			cmd["customInstructions"] = args
 		}
 		t.callSlash("compact", cmd, 120*time.Second, "")
+	case "autocompact":
+		t.runAutoCompactSlash(args)
 	case "tools":
 		t.runToolsSlash(args)
 	case "session", "stats":
@@ -306,6 +314,40 @@ func (t *tui) runBuiltinSlash(name, args string) {
 	}
 }
 
+// runAutoCompactSlash shows or changes the context-usage threshold checked
+// before a submitted message is sent. Zero disables auto compaction.
+func (t *tui) runAutoCompactSlash(args string) {
+	arg := strings.ToLower(strings.TrimSpace(args))
+	if arg == "" {
+		if t.autoCompactPercent > 0 {
+			t.addSlashNote(fmt.Sprintf("Auto-compact threshold: %d%%", t.autoCompactPercent))
+		} else {
+			t.addSlashNote("Auto-compact threshold: off · usage: /autocompact <1-99> | off")
+		}
+		return
+	}
+	if arg == "off" || arg == "disable" || arg == "disabled" || arg == "0" {
+		t.autoCompactPercent = 0
+		if err := t.saveCurrentSettings(); err != nil {
+			t.addSlashNote("Could not save setting: " + err.Error())
+			return
+		}
+		t.addSlashNote("Auto-compact threshold: off")
+		return
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(arg, "%")))
+	if err != nil || n < 1 || n > 99 {
+		t.addSlashNote("Usage: /autocompact <1-99> | off")
+		return
+	}
+	t.autoCompactPercent = n
+	if err := t.saveCurrentSettings(); err != nil {
+		t.addSlashNote("Could not save setting: " + err.Error())
+		return
+	}
+	t.addSlashNote(fmt.Sprintf("Auto-compact threshold: %d%%", n))
+}
+
 // runToolsSlash shows or hides the tool-call summary rows and saves the
 // preference so the next Sweet session keeps it.
 func (t *tui) runToolsSlash(args string) {
@@ -327,7 +369,7 @@ func (t *tui) runToolsSlash(args string) {
 	} else {
 		t.addSlashNote("Tool call summaries: hidden")
 	}
-	if err := saveSettings(settings{ShowTools: show}); err != nil {
+	if err := t.saveCurrentSettings(); err != nil {
 		t.addSlashNote("Could not save setting: " + err.Error())
 	}
 }
@@ -423,6 +465,12 @@ func (t *tui) resetSessionView() {
 	t.busy = false
 	t.streaming = false
 	t.statusOverride = ""
+	t.compacting = false
+	t.compactionStarted = time.Time{}
+	t.compactionErr = ""
+	t.compactionAborted = false
+	t.compactionEventSeen = false
+	t.queued = nil
 	t.statsOpen = false
 	t.checklist = nil
 	t.checklistOpen = false
@@ -438,10 +486,34 @@ func (t *tui) resetSessionView() {
 func (t *tui) onSlashResponse(r cmdResult) {
 	action := strings.TrimPrefix(r.kind, "slash:")
 	if r.err != nil {
+		if action == "compact" {
+			if t.compacting && !t.compactionEventSeen {
+				t.failCompactionRequest("Compaction request failed: " + r.err.Error())
+				return
+			}
+			if t.compacting || t.compactionErr != "" {
+				return
+			}
+		}
 		t.addSlashNote("error: " + r.err.Error())
 		return
 	}
 	if !r.resp.Success {
+		if action == "compact" {
+			msg := r.resp.Error
+			if msg == "" {
+				msg = "pi rejected the command"
+			}
+			if t.compacting && !t.compactionEventSeen {
+				t.failCompactionRequest("Compaction request failed: " + msg)
+				return
+			}
+			if t.compacting || t.compactionErr != "" {
+				return
+			}
+			t.addSlashNote("error: " + msg)
+			return
+		}
 		msg := r.resp.Error
 		if msg == "" {
 			msg = "pi rejected the command"
@@ -512,6 +584,9 @@ func (t *tui) onSlashResponse(r cmdResult) {
 		t.loadState()
 		t.addSlashNote("New session")
 	case "compact":
+		if t.compactionErr != "" {
+			return
+		}
 		var data struct {
 			TokensBefore         int `json:"tokensBefore"`
 			EstimatedTokensAfter int `json:"estimatedTokensAfter"`
