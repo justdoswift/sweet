@@ -14,6 +14,7 @@ import (
 func (t *tui) restoreHistory(raw []json.RawMessage) {
 	type historyMessage struct {
 		Role        string          `json:"role"`
+		StopReason  string          `json:"stopReason"`
 		Content     json.RawMessage `json:"content"`
 		ToolCallID  string          `json:"toolCallId"`
 		ToolName    string          `json:"toolName"`
@@ -90,7 +91,8 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 		case "assistant":
 			text, _, calls := parse(m.Content)
 			if strings.TrimSpace(text) != "" {
-				t.items = append(t.items, item{kind: itemAssistant, text: text})
+				conclusion := len(calls) == 0 && m.StopReason == "stop"
+				t.items = append(t.items, item{kind: itemAssistant, text: text, conclusion: conclusion})
 			}
 			if len(calls) > 0 {
 				idx := len(t.items)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/justdoswift/sweet/sweet"
 )
@@ -58,9 +59,12 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 
 	rows := boxRows(tui.frame())
 	h := tui.height
-	badgeRow := h - 3
-	if got := rows[badgeRow]; strings.TrimSpace(got) != "1/3" {
-		t.Fatalf("badge row = %q, want 1/3 above the composer", got)
+	badgeRow := h - 2 // the composer's top border
+	if got := rows[badgeRow]; !strings.Contains(got, "1/3") || !strings.Contains(got, "╭") || !strings.Contains(got, "╮") {
+		t.Fatalf("top border = %q, want the 1/3 badge inside the composer border", got)
+	}
+	if strings.Contains(allRows(rows, h-3), "1/3") {
+		t.Fatalf("badge still occupies its own row above the composer:\n%s", allRows(rows, h))
 	}
 	if got := rows[h]; strings.Contains(got, "1/3") || !strings.HasSuffix(got, "─╯") {
 		t.Fatalf("composer bottom border = %q, want a plain border without the badge", got)
@@ -75,8 +79,8 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 	if got := cellsAt(rows[badgeRow], hit.x1, hit.x2); got != "1/3" {
 		t.Fatalf("hit cells = %q, want 1/3", got)
 	}
-	if got := len(rows[badgeRow]) - len(strings.TrimLeft(rows[badgeRow], " ")); got != left+wantPad {
-		t.Fatalf("badge left padding = %d, want %d for centering", got, left+wantPad)
+	if !strings.Contains(rows[badgeRow], "test-model") {
+		t.Fatalf("top border lost the model while showing the badge: %q", rows[badgeRow])
 	}
 
 	// Clicking the badge opens the popup above the composer with the full list.
@@ -143,8 +147,8 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "checklist", Result: checklistEventResult(t, allDone)})
 	rows = boxRows(tui.frame())
-	if !strings.HasSuffix(rows[badgeRow], "3/3") {
-		t.Fatalf("badge row after completion = %q, want 3/3", rows[badgeRow])
+	if !strings.Contains(rows[badgeRow], "3/3") {
+		t.Fatalf("top border after completion = %q, want 3/3", rows[badgeRow])
 	}
 	popup = allRows(rows, h)
 	if !strings.Contains(popup, "3/3") || strings.Count(popup, "✓") < 3 {
@@ -166,7 +170,7 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 		t.Fatalf("cleared checklist = %+v, open=%v", tui.checklist, tui.checklistOpen)
 	}
 	rows = boxRows(tui.frame())
-	if strings.Contains(rows[badgeRow], "/") || tui.checklistHit.row != 0 {
+	if strings.Contains(rows[badgeRow], "3/3") || strings.Contains(rows[badgeRow], "1/3") || tui.checklistHit.row != 0 {
 		t.Fatalf("cleared badge still visible: row=%q hit=%+v", rows[badgeRow], tui.checklistHit)
 	}
 }
@@ -184,33 +188,33 @@ func TestChecklistPopupScrollsLongList(t *testing.T) {
 	}
 	rows := boxRows(tui.frame())
 	text := allRows(rows, tui.height)
-	if !strings.Contains(text, "1-6 of 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 07") {
+	if !strings.Contains(text, "1-7 of 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 08") {
 		t.Fatalf("first popup window wrong:\n%s", text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 1 || !strings.Contains(text, "2-7 of 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 07") {
+	if tui.checklistScroll != 1 || !strings.Contains(text, "2-8 of 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 08") {
 		t.Fatalf("scroll down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyPgDn})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 4 || !strings.Contains(text, "5-10 of 10") || strings.Contains(text, "Item 04") || !strings.Contains(text, "Item 10") {
+	if tui.checklistScroll != 3 || !strings.Contains(text, "4-10 of 10") || strings.Contains(text, "Item 03") || !strings.Contains(text, "Item 10") {
 		t.Fatalf("page down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})
-	if tui.checklistScroll != 4 {
+	if tui.checklistScroll != 3 {
 		t.Fatalf("scroll went past the end: %d", tui.checklistScroll)
 	}
 	// Wheel up moves toward the top of the list.
 	tui.onMouse(keyEvent{kind: keyMouse, button: 64})
-	if tui.checklistScroll != 3 {
-		t.Fatalf("wheel up scroll = %d, want 3", tui.checklistScroll)
+	if tui.checklistScroll != 2 {
+		t.Fatalf("wheel up scroll = %d, want 2", tui.checklistScroll)
 	}
 	tui.onKey(keyEvent{kind: keyUp})
-	if tui.checklistScroll != 2 {
-		t.Fatalf("arrow up scroll = %d, want 2", tui.checklistScroll)
+	if tui.checklistScroll != 1 {
+		t.Fatalf("arrow up scroll = %d, want 1", tui.checklistScroll)
 	}
 }
 
@@ -243,14 +247,49 @@ func TestChecklistRestoresFromHistory(t *testing.T) {
 		t.Fatalf("restored checklist leaked into transcript: %+v", tui.items)
 	}
 	rows := boxRows(tui.frame())
-	if got := rows[tui.height-3]; !strings.HasSuffix(got, "1/3") {
-		t.Fatalf("restored badge missing: %q", got)
+	if got := rows[tui.height-2]; !strings.Contains(got, "1/3") || tui.checklistHit.row != tui.height-2 {
+		t.Fatalf("restored badge missing from the top border: row=%q hit=%+v", got, tui.checklistHit)
 	}
 	tui.toggleChecklist()
 	popup := allRows(boxRows(tui.frame()), tui.height)
 	for _, want := range []string{"Design", "Build", "Verify"} {
 		if !strings.Contains(popup, want) {
 			t.Errorf("restored popup missing %q:\n%s", want, popup)
+		}
+	}
+}
+
+func TestChecklistBadgeOnTopBorderFitsWidths(t *testing.T) {
+	base := time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC)
+	todos := []checklistItem{
+		{Text: "Read", Status: "completed"},
+		{Text: "Write", Status: "completed"},
+		{Text: "Test", Status: "completed"},
+		{Text: "Ship", Status: "completed"},
+	}
+	for _, w := range []int{24, 32, 40, 60, 100} {
+		tui := &tui{
+			width: w, height: 20, model: "deepseek-v4.1-flash-1214 · OpenKodo",
+			busy: true, streaming: true, thinkStarted: base,
+			now:       func() time.Time { return base.Add(2 * time.Second) },
+			checklist: todos,
+		}
+		rows := frameSegments(tui.frame())
+		for row, parts := range rows {
+			used := 0
+			for _, s := range parts {
+				used += sweet.DisplayWidth(s)
+			}
+			if used > w {
+				t.Errorf("width %d row %d is %d cells: %q", w, row, used, strings.Join(parts, ""))
+			}
+		}
+		top := strings.Join(rows[tui.height-2], "")
+		if !strings.Contains(top, "4/4") || !strings.Contains(top, "╭") || !strings.Contains(top, "╮") {
+			t.Errorf("width %d: top border = %q, want 4/4 inside the composer border", w, top)
+		}
+		if tui.checklistHit.row != tui.height-2 {
+			t.Errorf("width %d: checklistHit = %+v, want row %d", w, tui.checklistHit, tui.height-2)
 		}
 	}
 }
@@ -281,9 +320,9 @@ func TestChecklistNestedCodemodeCallUpdatesState(t *testing.T) {
 		t.Fatalf("nested checklist was listed as a child op: %d", n)
 	}
 	rows := boxRows(tui.frame())
-	badgeRow := tui.height - 3
-	if got := rows[badgeRow]; !strings.HasSuffix(got, "1/3") {
-		t.Fatalf("badge row after nested call = %q, want 1/3", got)
+	badgeRow := tui.height - 2
+	if got := rows[badgeRow]; !strings.Contains(got, "1/3") || tui.checklistHit.row != badgeRow {
+		t.Fatalf("top border after nested call = %q, hit=%+v, want 1/3 on the border", got, tui.checklistHit)
 	}
 	checklistClick(tui, tui.checklistHit.x1, tui.checklistHit.row)
 	if !tui.checklistOpen {
@@ -334,8 +373,8 @@ func TestChecklistRestoresNestedCodemodeCall(t *testing.T) {
 		t.Fatalf("restored nested checklist = %+v, want 3 items", tui.checklist)
 	}
 	rows := boxRows(tui.frame())
-	if got := rows[tui.height-3]; !strings.HasSuffix(got, "1/3") {
-		t.Fatalf("restored nested badge missing: %q", got)
+	if got := rows[tui.height-2]; !strings.Contains(got, "1/3") || tui.checklistHit.row != tui.height-2 {
+		t.Fatalf("restored nested badge missing from the top border: row=%q hit=%+v", got, tui.checklistHit)
 	}
 	tui.toggleChecklist()
 	popup := allRows(boxRows(tui.frame()), tui.height)

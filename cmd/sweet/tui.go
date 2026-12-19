@@ -72,6 +72,10 @@ type item struct {
 	// block is still streaming this is zero and the row reads "thinking…".
 	thinkingTokens int
 
+	// conclusion marks the assistant's final answer to a turn, so a divider
+	// can separate it from the progress updates and tool calls above it.
+	conclusion bool
+
 	tools []toolCall // itemToolGroup
 
 	lines    []sweet.Line // assistant markdown, cached for width
@@ -228,6 +232,7 @@ type tui struct {
 	branch         string
 	scroll         int
 
+	showTools   bool // show tool-call summary rows; off by default (persisted via /tools)
 	expandTools bool
 
 	// Drag selection over the painted screen; dragging copies on release.
@@ -282,6 +287,7 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	defer term.Restore(fd, oldState)
 
 	t := &tui{client: client, model: "pi", fusion: fusion, streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
+	t.showTools = loadSettings().ShowTools
 	t.cwd, t.branch = cwdAndBranch()
 	t.loadState()
 	reportGexiEvent("session.start", "", t.sessionID)
@@ -1527,12 +1533,15 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 		t.finishLLMStep(msg.Usage)
 		var textB, thinkB strings.Builder
+		hasToolCall := false
 		for _, c := range msg.Content {
 			switch c.Type {
 			case "text":
 				textB.WriteString(c.Text)
 			case "thinking":
 				thinkB.WriteString(c.Thinking)
+			case "toolCall":
+				hasToolCall = true
 			}
 		}
 		text, think := textB.String(), thinkB.String()
@@ -1560,10 +1569,12 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.thinkText = ""
 		t.thinkCJK, t.thinkOther = 0, 0
 		if strings.TrimSpace(text) != "" {
+			conclusion := msg.StopReason == "stop" && !hasToolCall
 			if idx := t.streamingAssistant(); idx >= 0 {
 				t.items[idx].text = text
+				t.items[idx].conclusion = conclusion
 			} else {
-				t.items = append(t.items, item{kind: itemAssistant, text: text})
+				t.items = append(t.items, item{kind: itemAssistant, text: text, conclusion: conclusion})
 			}
 		} else if idx := t.streamingAssistant(); idx >= 0 && strings.TrimSpace(t.items[idx].text) == "" {
 			// Whitespace-only text before a tool call is not an answer; drop
@@ -2164,6 +2175,20 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 	return nil
 }
 
+// conclusionDivider is the dim rule drawn above a turn's final answer when
+// the answer follows progress updates or tool calls. It matches Markdown's
+// thematic-break width.
+func conclusionDivider(width int) sweet.Line {
+	n := width
+	if n > 24 {
+		n = 24
+	}
+	if n < 1 {
+		n = 1
+	}
+	return sweet.Line{{Text: strings.Repeat("─", n), Style: "2"}}
+}
+
 // summaryDetailSpans renders the secondary half of the tool summary dim,
 // keeping added/removed line counts in the Gexi diff colors.
 func summaryDetailSpans(s string) []sweet.Span {
@@ -2229,17 +2254,7 @@ func (t *tui) frame() string {
 	inputTop := inputBottom - len(inputLines) + 1
 	attachTop := inputTop - len(attachments)
 	boxTop := attachTop - 1
-	// The checklist progress badge sits on its own row just above the
-	// composer's top border, centered. Panels and the transcript stop above
-	// that row while it is visible.
-	badgeRow := 0
-	if len(t.checklist) > 0 && boxTop > 1 {
-		badgeRow = boxTop - 1
-	}
 	contentBottom := boxTop - 1
-	if badgeRow > 0 {
-		contentBottom = badgeRow - 1
-	}
 	panel := t.pickerLines(contentW)
 	if t.statsOpen {
 		panel = t.statsLines(contentW)
@@ -2274,15 +2289,32 @@ func (t *tui) frame() string {
 
 	var lines []sweet.Line
 	var toolLines []int
+	hadProcess := false
 	for i := range t.items {
-		rendered := t.items[i].render(contentW, t.expandTools)
+		it := &t.items[i]
+		if it.kind == itemUser {
+			hadProcess = false
+		}
+		if it.kind == itemToolGroup {
+			hadProcess = true
+			if !t.showTools {
+				continue
+			}
+		}
+		rendered := it.render(contentW, t.expandTools)
 		if len(rendered) == 0 {
 			continue
+		}
+		if it.kind == itemAssistant {
+			if it.conclusion && hadProcess {
+				rendered = append([]sweet.Line{conclusionDivider(contentW), {}}, rendered...)
+			}
+			hadProcess = true
 		}
 		if len(lines) > 0 {
 			lines = append(lines, sweet.Line{})
 		}
-		if t.items[i].kind == itemToolGroup {
+		if it.kind == itemToolGroup {
 			toolLines = append(toolLines, len(lines))
 		}
 		for _, l := range rendered {
@@ -2383,26 +2415,23 @@ func (t *tui) frame() string {
 		line = append(line, sweet.Span{Text: " "}, sweet.Span{Text: "│", Style: "2"})
 		return line
 	}
-	topLine, modelStart, modelW := t.composerTopLine(contentW)
+	topLine, modelStart, modelW, badgeStart, badgeW := t.composerTopLine(contentW)
 	put(boxTop, topLine)
 	if modelStart >= 0 && modelW > 0 {
 		t.modelHit.row = boxTop
 		t.modelHit.x1 = left + modelStart + 1
 		t.modelHit.x2 = t.modelHit.x1 + modelW - 1
 	}
+	if badgeStart >= 0 && badgeW > 0 {
+		t.checklistHit.row = boxTop
+		t.checklistHit.x1 = left + badgeStart + 1
+		t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
+	}
 	n := contentW - 2
 	if n < 0 {
 		n = 0
 	}
 	put(h, sweet.Line{{Text: "╰" + strings.Repeat("─", n) + "╯", Style: "2"}})
-	if badgeRow > 0 {
-		if badgeLine, badgeStart, badgeW := t.checklistBadgeLine(contentW); badgeW > 0 {
-			put(badgeRow, badgeLine)
-			t.checklistHit.row = badgeRow
-			t.checklistHit.x1 = left + badgeStart + 1
-			t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
-		}
-	}
 	for i, label := range attachments {
 		spans := sweet.Line{{Text: "  ", Style: "2"}, {Text: label, Style: "2"}}
 		put(attachTop+i, boxRow(spans))
@@ -2622,22 +2651,76 @@ func footerStatusSpans(status string) []sweet.Span {
 
 // composerTopLine draws the composer's top border with the live phase and
 // elapsed time on the left, the model on the right, and dashes filling the
-// remaining rule. It returns the column offset and width of the model inside
-// the content line so clicks can open the model picker.
-func (t *tui) composerTopLine(contentW int) (sweet.Line, int, int) {
+// remaining rule. When a task checklist exists its progress badge sits
+// centered in the border. It returns the column offsets and widths of the
+// model and badge inside the content line so clicks can reach them.
+func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW, badgeStart, badgeW int) {
 	status := t.status()
 	var left []sweet.Span
 	if status != "" {
 		left = footerStatusSpans(status)
 	}
+	model := t.model
+	if t.fusion {
+		model += " · Fusion"
+	}
+	badgeLabel, badgeStyle, hasBadge := t.checklistBadge()
+	badgeLabelW := sweet.DisplayWidth(badgeLabel)
+	if hasBadge && contentW >= badgeLabelW+6 {
+		labelStart := (contentW - badgeLabelW) / 2
+		segStart := labelStart - 1
+		// The left side keeps the corner, "─ " + status + " " and at
+		// least one dash before the badge's leading space.
+		if maxStatus := segStart - 5; spansWidth(left) > 0 && spansWidth(left) > maxStatus {
+			if maxStatus < 1 {
+				left = nil
+			} else {
+				left = clipLine(sweet.Line(left), maxStatus)
+			}
+		}
+		// The right side keeps the model, " ─╮" and at least one dash
+		// before the badge's trailing space.
+		rightW := contentW - (segStart + badgeLabelW + 2)
+		if maxModel := rightW - 5; model != "" {
+			if maxModel < 1 {
+				model = ""
+			} else if sweet.DisplayWidth(model) > maxModel {
+				model = truncateDisplay(model, maxModel)
+			}
+		}
+		line = sweet.Line{{Text: "╭", Style: "2"}}
+		if spansWidth(left) > 0 {
+			line = append(line, sweet.Span{Text: "─ ", Style: "2"})
+			line = append(line, left...)
+			line = append(line, sweet.Span{Text: " ", Style: "2"})
+		}
+		if dashes := segStart - spansWidth(line); dashes > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+		}
+		line = append(line, sweet.Span{Text: " ", Style: "2"})
+		badgeStart = spansWidth(line)
+		line = append(line, sweet.Span{Text: badgeLabel, Style: badgeStyle}, sweet.Span{Text: " ", Style: "2"})
+		if model != "" {
+			rw := sweet.DisplayWidth(model)
+			fill := rightW - 4 - rw
+			line = append(line, sweet.Span{Text: strings.Repeat("─", fill), Style: "2"})
+			line = append(line, sweet.Span{Text: " "})
+			modelStart = spansWidth(line)
+			line = append(line, sweet.Span{Text: model})
+			line = append(line, sweet.Span{Text: " ─", Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
+			return clipLine(line, contentW), modelStart, rw, badgeStart, badgeLabelW
+		}
+		if fill := rightW - 1; fill > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat("─", fill), Style: "2"})
+		}
+		line = append(line, sweet.Span{Text: "╮", Style: "2"})
+		return clipLine(line, contentW), -1, 0, badgeStart, badgeLabelW
+	}
+
 	leftW := spansWidth(left)
 	if leftW > 0 && leftW > contentW-6 {
 		left = clipLine(sweet.Line(left), max(contentW-6, 1))
 		leftW = spansWidth(left)
-	}
-	model := t.model
-	if t.fusion {
-		model += " · Fusion"
 	}
 	leftCost := 0
 	if leftW > 0 {
@@ -2651,7 +2734,7 @@ func (t *tui) composerTopLine(contentW int) (sweet.Line, int, int) {
 			model = truncateDisplay(model, avail)
 		}
 	}
-	line := sweet.Line{{Text: "╭", Style: "2"}}
+	line = sweet.Line{{Text: "╭", Style: "2"}}
 	if leftW > 0 {
 		line = append(line, sweet.Span{Text: "─ ", Style: "2"})
 		line = append(line, left...)
@@ -2668,14 +2751,14 @@ func (t *tui) composerTopLine(contentW int) (sweet.Line, int, int) {
 		modelStart := spansWidth(line)
 		line = append(line, sweet.Span{Text: model})
 		line = append(line, sweet.Span{Text: " ─", Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
-		return clipLine(line, contentW), modelStart, rw
+		return clipLine(line, contentW), modelStart, rw, -1, 0
 	}
 	fill := contentW - 2 - leftCost
 	if fill < 1 {
 		fill = 1
 	}
 	line = append(line, sweet.Span{Text: strings.Repeat("─", fill), Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
-	return clipLine(line, contentW), -1, 0
+	return clipLine(line, contentW), -1, 0, -1, 0
 }
 
 const locationMaxWidth = 20

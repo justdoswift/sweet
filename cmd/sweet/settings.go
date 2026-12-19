@@ -1,0 +1,62 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+
+	"github.com/justdoswift/sweet/sweet"
+)
+
+// settings holds Sweet's persistent TUI preferences. The zero value is the
+// default experience: tool-call summary rows stay hidden until /tools turns
+// them on.
+type settings struct {
+	ShowTools bool `json:"showTools"`
+}
+
+// settingsPath is settings.json beside Sweet's versions and logs. It follows
+// SWEET_INSTALL_ROOT so tests can point it at a temporary directory.
+func settingsPath() (string, error) {
+	root, err := sweet.DefaultInstallRoot()
+	if err != nil || root == "" {
+		return "", err
+	}
+	return filepath.Join(root, "settings.json"), nil
+}
+
+// loadSettings reads Sweet's saved preferences. A missing or unreadable file
+// falls back to the defaults instead of blocking startup.
+func loadSettings() settings {
+	var s settings
+	path, err := settingsPath()
+	if err != nil || path == "" {
+		return s
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return s
+	}
+	if json.Unmarshal(data, &s) != nil {
+		return settings{}
+	}
+	return s
+}
+
+// saveSettings writes Sweet's preferences, creating the install root if this
+// is the first setting the user has changed.
+func saveSettings(s settings) error {
+	path, err := settingsPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(path, data, 0o600)
+}

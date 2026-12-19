@@ -133,30 +133,18 @@ func (t *tui) onChecklistKey(k keyEvent) {
 	t.clampChecklistScroll()
 }
 
-// checklistBadgeLine renders the centered progress badge on its own row just
-// above the composer's top border. It returns the line, the 0-based offset
-// where the label starts, and the label width; start is -1 when there is
-// nothing to show. The frame records the mouse hit box from those offsets.
-func (t *tui) checklistBadgeLine(contentW int) (sweet.Line, int, int) {
+// checklistBadge returns the progress text and its style for the composer's
+// top border. ok is false when there is no checklist to show.
+func (t *tui) checklistBadge() (label, style string, ok bool) {
 	done, total := checklistCounts(t.checklist)
-	if total == 0 || contentW <= 0 {
-		return nil, -1, 0
+	if total == 0 {
+		return "", "", false
 	}
-	label := fmt.Sprintf("%d/%d", done, total)
-	labelW := sweet.DisplayWidth(label)
-	pad := (contentW - labelW) / 2
-	if pad < 0 {
-		return nil, -1, 0
-	}
-	style := "1;36"
+	style = "1;36"
 	if done == total {
 		style = "1;32"
 	}
-	line := sweet.Line{
-		{Text: strings.Repeat(" ", pad)},
-		{Text: label, Style: style},
-	}
-	return line, pad, labelW
+	return fmt.Sprintf("%d/%d", done, total), style, true
 }
 
 // checklistLines renders the popup above the composer in the same framed

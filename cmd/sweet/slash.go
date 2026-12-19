@@ -27,6 +27,7 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "thinking", Description: "Set or cycle thinking level", ArgHint: "[level]", Builtin: true},
 	{Name: "new", Description: "Start a new session", Builtin: true},
 	{Name: "compact", Description: "Compact conversation context", ArgHint: "[instructions]", Builtin: true},
+	{Name: "tools", Description: "Show or hide tool call summaries", ArgHint: "[on|off]", Builtin: true},
 	{Name: "session", Description: "Toggle session statistics", Builtin: true},
 	{Name: "stats", Description: "Toggle session statistics", Builtin: true},
 	{Name: "copy", Description: "Copy last assistant response", Builtin: true},
@@ -265,6 +266,8 @@ func (t *tui) runBuiltinSlash(name, args string) {
 			cmd["customInstructions"] = args
 		}
 		t.callSlash("compact", cmd, 120*time.Second, "")
+	case "tools":
+		t.runToolsSlash(args)
 	case "session", "stats":
 		t.picker.open = false
 		t.checklistOpen = false
@@ -295,11 +298,37 @@ func (t *tui) runBuiltinSlash(name, args string) {
 	case "help":
 		t.showSlashHelp()
 	case "hotkeys":
-		t.addSlashNote("Keys: Ctrl+P models · Ctrl+T stats · Ctrl+O tools · Ctrl+V paste image · Ctrl+C abort · Ctrl+D quit")
+		t.addSlashNote("Keys: Ctrl+P models · Ctrl+T stats · Ctrl+O tools · Ctrl+V paste image · Ctrl+C abort · Ctrl+D quit · /tools show or hide tool calls")
 	case "quit":
 		t.quit = true
 	default:
 		t.addSlashNote("Unknown command: /" + name)
+	}
+}
+
+// runToolsSlash shows or hides the tool-call summary rows and saves the
+// preference so the next Sweet session keeps it.
+func (t *tui) runToolsSlash(args string) {
+	show := t.showTools
+	switch strings.ToLower(strings.TrimSpace(args)) {
+	case "", "toggle":
+		show = !t.showTools
+	case "on", "show", "true", "1":
+		show = true
+	case "off", "hide", "false", "0":
+		show = false
+	default:
+		t.addSlashNote("Usage: /tools [on|off]")
+		return
+	}
+	t.showTools = show
+	if show {
+		t.addSlashNote("Tool call summaries: shown")
+	} else {
+		t.addSlashNote("Tool call summaries: hidden")
+	}
+	if err := saveSettings(settings{ShowTools: show}); err != nil {
+		t.addSlashNote("Could not save setting: " + err.Error())
 	}
 }
 
