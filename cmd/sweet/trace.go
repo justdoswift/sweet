@@ -38,11 +38,12 @@ type sessionTrace struct {
 	seq     int
 	closed  bool
 
-	toolStarts  map[string]traceToolStart
-	toolCalls   int
-	toolTimeMs  int64
-	setupCalls  int
-	setupTimeMs int64
+	toolStarts     map[string]traceToolStart
+	nestedFailures map[string]string // parent tool call id -> first failing nested tool
+	toolCalls      int
+	toolTimeMs     int64
+	setupCalls     int
+	setupTimeMs    int64
 
 	opStats        map[string]*traceOpStat
 	tasks          []traceTask
@@ -52,6 +53,7 @@ type sessionTrace struct {
 	turnStartMs    int64
 	taskCalls      int
 	taskFailures   int
+	interruptions  int
 	taskTimeMs     int64
 
 	// Usage and latency accounting for the session and the active task.
@@ -106,7 +108,7 @@ func newSessionTrace(mode string) *sessionTrace {
 	}
 	tr := &sessionTrace{
 		f: f, dir: dir, name: name, path: path, mode: mode, version: sweet.Version, t0: now,
-		toolStarts: map[string]traceToolStart{}, opStats: map[string]*traceOpStat{},
+		toolStarts: map[string]traceToolStart{}, nestedFailures: map[string]string{}, opStats: map[string]*traceOpStat{},
 		taskStartMs: -1, requestStartMs: -1, turnStartMs: -1,
 	}
 	cwd, _ := os.Getwd()
@@ -270,6 +272,14 @@ func (tr *sessionTrace) recordToolEvent(ev sweet.Record) {
 			tr.setupCalls++
 			tr.setupTimeMs += duration
 		}
+		if ev.IsError && parent != "" {
+			if tr.nestedFailures == nil {
+				tr.nestedFailures = map[string]string{}
+			}
+			if _, exists := tr.nestedFailures[parent]; !exists {
+				tr.nestedFailures[parent] = name
+			}
+		}
 		tr.mu.Unlock()
 		startMs := now - duration
 		if ok {
@@ -289,14 +299,24 @@ func (tr *sessionTrace) recordToolEvent(ev sweet.Record) {
 		if parent == "" {
 			// Nested calls (codemode's bash/read/edit/...) are already part of
 			// their parent's duration; recording them too would double-count
-			// both calls and time in the stats view.
+			// both calls and time in the stats view. Their failing tool name is
+			// attached to the parent as root_tool instead.
+			tr.mu.Lock()
+			rootTool := tr.nestedFailures[ev.ToolCallID]
+			delete(tr.nestedFailures, ev.ToolCallID)
+			tr.mu.Unlock()
 			extra := map[string]any{
 				"tool_call_id":        ev.ToolCallID,
 				"parent_tool_call_id": parent,
 				"setup":               setup,
 			}
 			if ev.IsError {
-				extra["error"] = toolErrorText(ev.Result)
+				errText := toolErrorText(ev.Result)
+				extra["error"] = errText
+				extra["failure_kind"] = classifyFailure("tool:"+name, errText)
+				if rootTool != "" {
+					extra["root_tool"] = rootTool
+				}
 			}
 			tr.recordOperation("tool", name, startMs, duration, !ev.IsError, extra)
 		}
@@ -359,8 +379,9 @@ func (tr *sessionTrace) close() {
 	tr.mu.Unlock()
 	if start >= 0 {
 		tr.recordOperation("task", "task", start, tr.elapsedMs()-start, false, map[string]any{
-			"prompt": truncate(strings.TrimSpace(prompt), 240),
-			"error":  "trace closed before settle",
+			"prompt":       truncate(strings.TrimSpace(prompt), 240),
+			"error":        "trace closed before settle",
+			"failure_kind": "unsettled",
 		})
 	}
 	tr.mu.Lock()

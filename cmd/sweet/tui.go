@@ -249,6 +249,7 @@ type tui struct {
 	autoCompactPercent int  // 0 disables; otherwise auto-compact when context usage is above this percent
 	expandTools        bool
 	theme              themeColors // semantic colors inherited from a Gexi pane, if any
+	themeFile          string      // live theme snapshot written by Gexi, when launched there
 
 	// Drag selection over the painted screen; dragging copies on release.
 	selecting bool
@@ -303,6 +304,7 @@ func runTUI(client *sweet.Client, fusion bool) int {
 
 	t := &tui{client: client, model: "pi", fusion: fusion, streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
 	t.theme = loadThemeColors()
+	t.themeFile = strings.TrimSpace(os.Getenv("GEXI_THEME_FILE"))
 	prefs := loadSettings()
 	t.showTools = prefs.ShowTools
 	t.autoCompactPercent = prefs.AutoCompactPercent
@@ -367,9 +369,10 @@ func runTUI(client *sweet.Client, fusion bool) int {
 				continue
 			}
 		case <-ticker.C:
+			themeChanged := t.refreshTheme()
 			if t.busy {
 				t.trace.maybeWriteSummary(15 * time.Second)
-			} else if !t.compacting {
+			} else if !t.compacting && !themeChanged {
 				continue
 			}
 		case <-client.Done():

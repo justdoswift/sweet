@@ -35,6 +35,31 @@ interface ChecklistItem {
 	status: "pending" | "in_progress" | "completed";
 }
 
+const CHECKLIST_STATUS_VALUES = "pending | in_progress | completed";
+const CHECKLIST_EXAMPLE = 'tools.checklist({ todos: [{ text: "Read the code", status: "in_progress" }] })';
+
+function validateChecklistArgs(args: any): void {
+	const todos = args?.todos;
+	if (!Array.isArray(todos)) {
+		throw new Error(`checklist: todos must be an array of { text, status }. Example: ${CHECKLIST_EXAMPLE}`);
+	}
+	for (let i = 0; i < todos.length; i++) {
+		const item = todos[i];
+		if (!item || typeof item !== "object" || Array.isArray(item)) {
+			throw new Error(`checklist: todos[${i}] must be an object { text, status }. Example: ${CHECKLIST_EXAMPLE}`);
+		}
+		if (typeof item.text !== "string" || item.text.trim() === "") {
+			throw new Error(`checklist: todos[${i}].text must be a non-empty string. Example: ${CHECKLIST_EXAMPLE}`);
+		}
+		if (item.status === undefined || item.status === null || item.status === "") {
+			throw new Error(`checklist: todos[${i}].status is required; allowed values: ${CHECKLIST_STATUS_VALUES}. Example: ${CHECKLIST_EXAMPLE}`);
+		}
+		if (item.status !== "pending" && item.status !== "in_progress" && item.status !== "completed") {
+			throw new Error(`checklist: todos[${i}].status ${JSON.stringify(item.status)} is invalid; allowed values: ${CHECKLIST_STATUS_VALUES}. Example: ${CHECKLIST_EXAMPLE}`);
+		}
+	}
+}
+
 function normalize(items: any): ChecklistItem[] {
 	if (!Array.isArray(items)) return [];
 	const out: ChecklistItem[] = [];
@@ -67,8 +92,13 @@ export default function (pi: any) {
 		description:
 			"Maintain the user-visible task checklist shown by Sweet's terminal UI. Pass the complete ordered list in todos every time; it replaces the previous list ([] clears it). In Sweet's default codemode environment call it as await tools.checklist({ todos: [...] }) inside a codemode script. Use it for ordinary multi-step tasks before starting: keep exactly one item in_progress, mark each item completed immediately when done, and remove or add items when the plan changes. Skip it for trivial single-step requests.",
 		parameters: ChecklistParams,
+		prepareArguments: (args: unknown) => {
+			validateChecklistArgs(args);
+			return args;
+		},
 
 		async execute(_toolCallId: string, params: any) {
+			validateChecklistArgs(params);
 			const todos = normalize(params?.todos);
 			return {
 				content: [{ type: "text", text: summary(todos) }],

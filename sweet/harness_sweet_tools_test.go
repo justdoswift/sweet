@@ -134,7 +134,7 @@ func TestToolLayerBudgetCapsCommandTimeout(t *testing.T) {
 	start := time.Now()
 	reqs := runToolLayerScript(t, `
 const out = [];
-try { const r = await tools.bash({command: "sleep 5", timeout: 30}); out.push("ok:" + r.output); }
+try { const r = await tools.bash({command: "sleep 5", timeout: 30}); out.push(r.timed_out === true ? "soft-timeout-ok" : "soft-timeout-missing"); }
 catch (e) { out.push("err:" + String(e)); }
 text(JSON.stringify(out));
 `)
@@ -143,8 +143,8 @@ text(JSON.stringify(out));
 		t.Fatalf("requests = %d, want at least 2", len(reqs))
 	}
 	second, _ := json.Marshal(reqs[1])
-	if !strings.Contains(string(second), "timed out after") {
-		t.Errorf("long command was not stopped by the time budget: %s", string(second)[:min(len(second), 1500)])
+	if !strings.Contains(string(second), "soft-timeout-ok") {
+		t.Errorf("long command was not stopped by the time budget as a soft timeout: %s", string(second)[:min(len(second), 1500)])
 	}
 	if elapsed > 6 {
 		t.Errorf("budget-capped command took %.1fs, want well under the requested 30s", elapsed)

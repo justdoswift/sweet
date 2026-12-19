@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,6 +42,31 @@ func TestResolveThemeStyleMapsGexiSemanticColors(t *testing.T) {
 		if got := resolveThemeStyle(tcStyle.in, tc); got != tcStyle.want {
 			t.Errorf("resolveThemeStyle(%q) = %q, want %q", tcStyle.in, got, tcStyle.want)
 		}
+	}
+}
+
+func TestRefreshThemeReloadsChangedSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-theme.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"accent":"#a9c7ad","success":"#99bd9b","warning":"#d3bb8b","danger":"#d59090"}`)
+	tui := &tui{themeFile: path, theme: themeColors{accent: "old"}}
+	if !tui.refreshTheme() {
+		t.Fatal("first refresh should load the snapshot")
+	}
+	if tui.theme.accent != truecolorSGR("#a9c7ad") || tui.theme.danger != truecolorSGR("#d59090") {
+		t.Fatalf("reloaded theme = %+v, want Juniper Smoke palette", tui.theme)
+	}
+	if tui.refreshTheme() {
+		t.Fatal("unchanged snapshot should not report a repaint")
+	}
+	write(`{"accent":"#2d6fb1","success":"#4a9256","warning":"#b28422","danger":"#c94f46"}`)
+	if !tui.refreshTheme() || tui.theme.accent != truecolorSGR("#2d6fb1") {
+		t.Fatalf("theme did not follow the changed snapshot: %+v", tui.theme)
 	}
 }
 

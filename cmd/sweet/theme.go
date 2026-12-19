@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -34,13 +35,61 @@ func truecolorSGR(raw string) string {
 	return fmt.Sprintf("38;2;%d;%d;%d", r, g, b)
 }
 
+type themeFileSnapshot struct {
+	Accent  string `json:"accent"`
+	Success string `json:"success"`
+	Warning string `json:"warning"`
+	Danger  string `json:"danger"`
+}
+
+func themeColorsFromFile(path string) (themeColors, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return themeColors{}, false
+	}
+	var snap themeFileSnapshot
+	if json.Unmarshal(data, &snap) != nil {
+		return themeColors{}, false
+	}
+	tc := themeColors{
+		accent:  truecolorSGR(snap.Accent),
+		success: truecolorSGR(snap.Success),
+		warning: truecolorSGR(snap.Warning),
+		danger:  truecolorSGR(snap.Danger),
+	}
+	if tc.accent == "" && tc.success == "" && tc.warning == "" && tc.danger == "" {
+		return themeColors{}, false
+	}
+	return tc, true
+}
+
 func loadThemeColors() themeColors {
-	return themeColors{
+	tc := themeColors{
 		accent:  truecolorSGR(os.Getenv("GEXI_THEME_ACCENT")),
 		success: truecolorSGR(os.Getenv("GEXI_THEME_SUCCESS")),
 		warning: truecolorSGR(os.Getenv("GEXI_THEME_WARNING")),
 		danger:  truecolorSGR(os.Getenv("GEXI_THEME_DANGER")),
 	}
+	if path := strings.TrimSpace(os.Getenv("GEXI_THEME_FILE")); path != "" {
+		if fresh, ok := themeColorsFromFile(path); ok {
+			return fresh
+		}
+	}
+	return tc
+}
+
+// refreshTheme reloads the live palette Gexi writes. It reports true only when
+// the colors actually changed, so an idle TUI repaints only on theme switches.
+func (t *tui) refreshTheme() bool {
+	if t.themeFile == "" {
+		return false
+	}
+	next, ok := themeColorsFromFile(t.themeFile)
+	if !ok || next == t.theme {
+		return false
+	}
+	t.theme = next
+	return true
 }
 
 // resolveThemeStyle maps Sweet's fixed ANSI styles onto Gexi's semantic theme

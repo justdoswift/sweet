@@ -4,7 +4,10 @@
 // This extension injects (or caps) a finite timeout_ms on every codemode call.
 // Experimental 0.0.6-beta additionally preflights JavaScript syntax before
 // injection/execution and reports the original line, column and source line.
-const DEFAULT_CODEMODE_TIMEOUT_MS = 120_000;
+// Bash's default is 300s. Give the script a 30s turnaround after an inner
+// timeout returns a soft result, so the outer sandbox timer does not kill the
+// whole script before the nested tool can respond.
+const DEFAULT_CODEMODE_TIMEOUT_MS = 330_000;
 
 const CODEMODE_SYNTAX_GUIDANCE = [
 	"## Codemode script syntax",
@@ -25,7 +28,10 @@ function syntaxGuardActive(): boolean {
 
 function configuredTimeoutMs(): number {
 	const raw = Number(process.env.SWEET_CODEMODE_TIMEOUT_MS ?? '');
-	return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : DEFAULT_CODEMODE_TIMEOUT_MS;
+	if (Number.isFinite(raw) && raw > 0) return Math.round(raw);
+	const bash = Number(process.env.SWEET_BASH_TIMEOUT ?? process.env.OPPI_BASH_TIMEOUT ?? '');
+	if (Number.isFinite(bash) && bash > 0) return Math.round(bash * 1000) + 30_000;
+	return DEFAULT_CODEMODE_TIMEOUT_MS;
 }
 
 type SyntaxProblem = { line: number; column: number; message: string; lineText: string };

@@ -13,14 +13,56 @@ import (
 
 // traceOpStat is one operation group's aggregate for a session.
 type traceOpStat struct {
-	Kind      string
-	Name      string
-	Count     int
-	Failures  int
-	Setup     int
-	TotalMs   int64
-	MaxMs     int64
-	LastError string
+	Kind          string
+	Name          string
+	Count         int
+	Failures      int
+	Interruptions int
+	Setup         int
+	TotalMs       int64
+	MaxMs         int64
+	LastError     string
+	FailureKinds  map[string]int
+	RootTools     map[string]int
+}
+
+func isInterruptionKind(kind string) bool {
+	return kind == "user_aborted" || kind == "unsettled"
+}
+
+// classifyFailure turns tool and runtime errors into stable buckets while the
+// raw error stays on the operation for drilling down.
+func classifyFailure(kind, msg string) string {
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "operation was aborted") || strings.Contains(lower, "script aborted") || lower == "aborted" || strings.Contains(lower, "cancelled") || strings.Contains(lower, "canceled"):
+		return "user_aborted"
+	case strings.Contains(lower, "trace closed before settle"):
+		return "unsettled"
+	case strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
+		return "timeout"
+	case strings.Contains(lower, "validation failed") || strings.Contains(lower, "missing required") || strings.Contains(lower, "could not find the exact text") || strings.Contains(lower, "invalid timeout") || strings.Contains(lower, "usage:"):
+		return "validation"
+	case strings.Contains(lower, "enoent") || strings.Contains(lower, "no such file") || strings.Contains(lower, "modulenotfound") || strings.Contains(lower, "command not found"):
+		return "environment"
+	case strings.Contains(lower, "--- fail") || strings.Contains(lower, "fail\t") || strings.Contains(lower, "build failed") || strings.Contains(lower, "failed to compile") || strings.Contains(lower, "exit code 1"):
+		return "verification_failed"
+	case kind == "request" || kind == "turn":
+		return "provider_error"
+	case strings.Contains(lower, "script failed") || strings.Contains(lower, "script error") || strings.HasPrefix(kind, "tool:codemode"):
+		return "script_error"
+	case strings.HasPrefix(kind, "tool:"):
+		return "tool_error"
+	default:
+		return "unknown"
+	}
+}
+
+func messageFailureKind(msg traceMessage) string {
+	if msg.StopReason == "aborted" {
+		return "user_aborted"
+	}
+	return classifyFailure("request", msg.ErrorMessage)
 }
 
 // traceTask is one user prompt → agent_settled task span.
@@ -37,6 +79,7 @@ type traceTask struct {
 	ReasoningTokens int     `json:"reasoning_tokens,omitempty"`
 	CostUSD         float64 `json:"cost_usd,omitempty"`
 	Requests        int     `json:"requests,omitempty"`
+	FailureKind     string  `json:"failure_kind,omitempty"`
 }
 
 type traceMessage struct {
@@ -142,11 +185,32 @@ func (tr *sessionTrace) recordOperation(kind, name string, startMs, durationMs i
 	}
 	stat.Count++
 	if !success {
-		stat.Failures++
-		if msg, _ := fields["error"].(string); strings.TrimSpace(msg) != "" {
-			stat.LastError = truncate(strings.TrimSpace(msg), 240)
-		} else if stat.LastError == "" {
-			stat.LastError = "failed"
+		failureKind, _ := fields["failure_kind"].(string)
+		if strings.TrimSpace(failureKind) == "" {
+			msg, _ := fields["error"].(string)
+			failureKind = classifyFailure(kind, msg)
+			fields["failure_kind"] = failureKind
+		}
+		if stat.FailureKinds == nil {
+			stat.FailureKinds = map[string]int{}
+		}
+		stat.FailureKinds[failureKind]++
+		if root, _ := fields["root_tool"].(string); strings.TrimSpace(root) != "" {
+			if stat.RootTools == nil {
+				stat.RootTools = map[string]int{}
+			}
+			stat.RootTools[root]++
+		}
+		if isInterruptionKind(failureKind) {
+			stat.Interruptions++
+			tr.interruptions++
+		} else {
+			stat.Failures++
+			if msg, _ := fields["error"].(string); strings.TrimSpace(msg) != "" {
+				stat.LastError = truncate(strings.TrimSpace(msg), 240)
+			} else if stat.LastError == "" {
+				stat.LastError = failureKind
+			}
 		}
 	}
 	stat.TotalMs += durationMs
@@ -203,14 +267,15 @@ func (tr *sessionTrace) recordOperation(kind, name string, startMs, durationMs i
 	if kind == "task" {
 		tr.taskCalls++
 		tr.taskTimeMs += durationMs
-		if !success {
+		failureKind, _ := fields["failure_kind"].(string)
+		if !success && !isInterruptionKind(failureKind) {
 			tr.taskFailures++
 		}
 		prompt, _ := extra["prompt"].(string)
 		errMsg, _ := extra["error"].(string)
 		tr.tasks = append(tr.tasks, traceTask{
 			StartMs: startMs, DurationMs: durationMs, Success: success, Prompt: prompt,
-			Error: errMsg, InputTokens: tr.taskInputTokens, OutputTokens: tr.taskOutputTokens,
+			Error: errMsg, FailureKind: failureKind, InputTokens: tr.taskInputTokens, OutputTokens: tr.taskOutputTokens,
 			CacheRead: tr.taskCacheRead, CacheWrite: tr.taskCacheWrite,
 			ReasoningTokens: tr.taskReasoning, CostUSD: tr.taskCostUSD, Requests: tr.taskRequests,
 		})
@@ -268,7 +333,12 @@ func (tr *sessionTrace) recordOperationEvent(ev sweet.Record) {
 		if name == "" {
 			name = "request"
 		}
-		tr.recordOperation("request", name, start, now-start, stopSucceeded(msg.StopReason, msg.ErrorMessage), messageUsageExtra(msg))
+		success := stopSucceeded(msg.StopReason, msg.ErrorMessage)
+		extra := messageUsageExtra(msg)
+		if !success {
+			extra["failure_kind"] = messageFailureKind(msg)
+		}
+		tr.recordOperation("request", name, start, now-start, success, extra)
 	case "turn_end":
 		var msg traceMessage
 		_ = json.Unmarshal(ev.Message, &msg)
@@ -285,7 +355,11 @@ func (tr *sessionTrace) recordOperationEvent(ev sweet.Record) {
 		delete(extra, "cache_read")
 		delete(extra, "cache_write")
 		delete(extra, "cost_usd")
-		tr.recordOperation("turn", "turn", start, now-start, stopSucceeded(msg.StopReason, msg.ErrorMessage), extra)
+		success := stopSucceeded(msg.StopReason, msg.ErrorMessage)
+		if !success {
+			extra["failure_kind"] = messageFailureKind(msg)
+		}
+		tr.recordOperation("turn", "turn", start, now-start, success, extra)
 	case "agent_settled":
 		tr.mu.Lock()
 		start := tr.taskStartMs
@@ -299,6 +373,7 @@ func (tr *sessionTrace) recordOperationEvent(ev sweet.Record) {
 		extra := map[string]any{"prompt": truncate(strings.TrimSpace(prompt), 240)}
 		if ev.Aborted {
 			extra["error"] = "aborted"
+			extra["failure_kind"] = "user_aborted"
 		}
 		tr.recordOperation("task", "task", start, now-start, !ev.Aborted, extra)
 	}
@@ -359,13 +434,23 @@ func (tr *sessionTrace) writeSummary(open ...bool) {
 		if st.Setup > 0 {
 			entry["setup"] = st.Setup
 		}
+		if st.Interruptions > 0 {
+			entry["interruptions"] = st.Interruptions
+		}
 		if st.LastError != "" {
 			entry["last_error"] = st.LastError
+		}
+		if len(st.FailureKinds) > 0 {
+			entry["failure_kinds"] = st.FailureKinds
+		}
+		if len(st.RootTools) > 0 {
+			entry["root_tools"] = st.RootTools
 		}
 		ops[st.Kind+"/"+st.Name] = entry
 	}
 	tasks := append([]traceTask(nil), tr.tasks...)
 	taskCalls, taskFailures, taskTimeMs := tr.taskCalls, tr.taskFailures, tr.taskTimeMs
+	interruptions := tr.interruptions
 	requests := tr.requests
 	inputTokens, outputTokens := tr.inputTokens, tr.outputTokens
 	cacheRead, cacheWrite, reasoningTokens := tr.cacheRead, tr.cacheWrite, tr.reasoningTokens
@@ -382,6 +467,7 @@ func (tr *sessionTrace) writeSummary(open ...bool) {
 		"open":             isOpen,
 		"task_calls":       taskCalls,
 		"task_failures":    taskFailures,
+		"interruptions":    interruptions,
 		"task_time_ms":     taskTimeMs,
 		"requests":         requests,
 		"input_tokens":     inputTokens,

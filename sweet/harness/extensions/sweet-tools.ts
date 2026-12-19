@@ -25,7 +25,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
 	createEditToolDefinition,
 	createReadToolDefinition,
@@ -363,6 +363,7 @@ const bashOutputSchema = Type.Object({
 	full_output_path: Type.Optional(Type.String()),
 	exit_code: Type.Number(),
 	wall_time_seconds: Type.Number(),
+	timed_out: Type.Optional(Type.Boolean()),
 });
 
 function bashTool() {
@@ -446,20 +447,23 @@ function bashTool() {
 			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
 			const body = output.trim() === "" ? "(no output)" : output.replace(/\n+$/, "");
 			const text = notes.length ? `${body}\n${notes.join(" ")}` : body;
-			const structuredContent =
-				run.aborted || run.timedOut
-					? undefined
-					: {
-							output: rawOutput,
-							truncated,
-							...(truncated && fullPath ? { full_output_path: fullPath } : {}),
-							exit_code: run.exitCode ?? -1,
-							wall_time_seconds: Math.round(run.seconds * 10) / 10,
-						};
+			const structuredContent = run.aborted
+				? undefined
+				: {
+						output: rawOutput,
+						truncated,
+						...(truncated && fullPath ? { full_output_path: fullPath } : {}),
+						exit_code: run.timedOut ? -1 : (run.exitCode ?? -1),
+						wall_time_seconds: Math.round(run.seconds * 10) / 10,
+						...(run.timedOut ? { timed_out: true } : {}),
+					};
+			// A timeout is a soft result: the foreground command was stopped and
+			// the caller can inspect timed_out/partial output and continue. Only
+			// an explicit abort or a non-timeout command failure is an error.
 			return {
 				content: [{ type: "text" as const, text }],
 				details: { exitCode: run.exitCode, timedOut: run.timedOut, seconds: run.seconds, fullOutputPath: fullPath },
-				isError: run.aborted || run.timedOut || run.exitCode !== 0,
+				isError: run.aborted || (!run.timedOut && run.exitCode !== 0),
 				...(structuredContent ? { structuredContent } : {}),
 			};
 		},
@@ -491,6 +495,50 @@ const editSchema = Type.Object({
 	edits: Type.Array(Type.Object({ oldText: Type.String(), newText: Type.String() })),
 });
 
+function lineBigrams(text: string): Map<string, number> {
+	const normalized = text.toLowerCase().replace(/\s+/g, " ").trim();
+	const grams = new Map<string, number>();
+	for (let i = 0; i + 1 < normalized.length; i++) {
+		const g = normalized.slice(i, i + 2);
+		if (g.trim().length === 0) continue;
+		grams.set(g, (grams.get(g) ?? 0) + 1);
+	}
+	return grams;
+}
+
+function lineSimilarity(a: string, b: string): number {
+	if (a.trim() === b.trim()) return 1;
+	const ga = lineBigrams(a), gb = lineBigrams(b);
+	let overlap = 0, total = 0;
+	for (const n of ga.values()) total += n;
+	for (const n of gb.values()) total += n;
+	for (const [g, n] of ga) overlap += Math.min(n, gb.get(g) ?? 0);
+	return total === 0 ? 0 : (2 * overlap) / total;
+}
+
+// nearestEditHint gives the model a concrete place to re-read after an exact
+// match fails. It never applies an edit on its own: guessing a replacement
+// would risk changing the wrong line.
+function nearestEditHint(cwd: string, filePath: string, oldText: string): string {
+	try {
+		const full = resolve(cwd, String(filePath ?? ""));
+		const wanted = String(oldText ?? "").split(/\r?\n/).find((line) => line.trim() !== "");
+		if (!wanted) return "";
+		const lines = readFileSync(full, "utf8").split(/\r?\n/);
+		let best = -1, bestScore = 0;
+		for (let i = 0; i < lines.length; i++) {
+			const score = lineSimilarity(lines[i], wanted);
+			if (score > bestScore) { best = i; bestScore = score; }
+		}
+		if (best < 0 || bestScore < 0.2) return "";
+		const from = Math.max(0, best - 2), to = Math.min(lines.length, best + 3);
+		const snippet = lines.slice(from, to).map((line, i) => `${String(from + i + 1).padStart(4)} | ${line}`).join("\n");
+		return `\nNearest line ${best + 1} (match ${Math.round(bestScore * 100)}%, content or whitespace differs):\n${snippet}\nRe-read the file before retrying; oldText must match exactly once.`;
+	} catch {
+		return "";
+	}
+}
+
 function editTool(cwd: string) {
 	const base = createEditToolDefinition(cwd);
 	return {
@@ -507,7 +555,18 @@ function editTool(cwd: string) {
 			return requireArgs("edit", prepared, { path: "string", edits: "list of {oldText, newText}" }, ["path", "edits"]);
 		},
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
-			const result: any = await base.execute(id, params, abort, onUpdate, ctx);
+			let result: any;
+			try {
+				result = await base.execute(id, params, abort, onUpdate, ctx);
+			} catch (err: any) {
+				const message = String(err?.message ?? err);
+				if (message.includes("Could not find the exact text")) {
+					const oldText = params?.edits?.find((e: any) => typeof e?.oldText === "string")?.oldText ?? "";
+					const hint = nearestEditHint(cwd, params?.path, oldText);
+					if (hint) throw new Error(message + hint);
+				}
+				throw err;
+			}
 			const diff: string = result.details?.diff ?? "";
 			let snippet = diff.length > EDIT_SNIPPET_CHARS ? `${diff.slice(0, EDIT_SNIPPET_CHARS)}\n[... diff cut; read the file to see the rest]` : diff;
 			snippet = snippet ? `\n${snippet}` : "";
