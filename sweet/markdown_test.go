@@ -24,16 +24,27 @@ func hasSpan(lines []Line, text, style string) bool {
 	return false
 }
 
+func hasStyledText(lines []Line, text string) bool {
+	for _, l := range lines {
+		for _, s := range l {
+			if s.Style != "" && strings.Contains(s.Text, text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func TestRenderMarkdownInlineStyles(t *testing.T) {
 	lines := RenderMarkdown("# Title\n\nHello **bold** and `code` and *em*.", 80)
-	if !hasSpan(lines, "Title", "1;4;36") {
-		t.Fatalf("heading is not bold+underlined+colored: %+v", lines)
+	if !hasSpan(lines, "Title", "1") {
+		t.Fatalf("heading is not body-colored bold: %+v", lines)
 	}
 	if !hasSpan(lines, "bold", "1") {
 		t.Fatalf("strong is not bold: %+v", lines)
 	}
-	if !hasSpan(lines, "code", "1;33") {
-		t.Fatalf("inline code is not highlighted: %+v", lines)
+	if !hasSpan(lines, "code", syntaxStyleInlineCode) {
+		t.Fatalf("inline code is not highlighted with its own color: %+v", lines)
 	}
 	if !hasSpan(lines, "em", "3") {
 		t.Fatalf("emphasis is not italic: %+v", lines)
@@ -43,16 +54,8 @@ func TestRenderMarkdownInlineStyles(t *testing.T) {
 func TestRenderMarkdownCodeBlockAndList(t *testing.T) {
 	src := "Run:\n\n```go\nfmt.Println(\"hi\")\n```\n\n- one\n- two"
 	lines := RenderMarkdown(src, 60)
-	coloredCode := false
-	for _, l := range lines {
-		for _, s := range l {
-			if s.Style == "33" && strings.Contains(s.Text, "fmt.Println") {
-				coloredCode = true
-			}
-		}
-	}
-	if !coloredCode {
-		t.Fatalf("code block is not highlighted: %+v", lines)
+	if !hasStyledText(lines, "Println") {
+		t.Fatalf("code block call is not syntax-highlighted: %+v", lines)
 	}
 	var text []string
 	for _, l := range lines {
@@ -73,17 +76,40 @@ func TestRenderMarkdownColorHighlights(t *testing.T) {
 	src := "## 标题\n\n用 `code` 和 [link](https://example.com)。\n\n- item\n\n| Head |\n|---|\n| cell |\n\n```go\nfmt.Println(1)\n```"
 	lines := RenderMarkdown(src, 80)
 	for _, check := range []struct{ text, style string }{
-		{"标题", "1;36"},
-		{"code", "1;33"},
-		{"link", "4;34"},
-		{" (https://example.com)", "2;34"},
-		{"• ", "36"},
-		{"Head", "1;36"},
-		{"fmt.Println(1)", "33"},
+		{"标题", "1"},
+		{"code", syntaxStyleInlineCode},
+		{"link", syntaxStyleLink},
+		{" (https://example.com)", syntaxStyleLinkMuted},
+		{"• item", ""},
+		{"Head", "1"},
 	} {
 		if !hasSpan(lines, check.text, check.style) {
 			t.Errorf("missing highlight %q style %q in %+v", check.text, check.style, lines)
 		}
+	}
+	if !hasStyledText(lines, "Println") {
+		t.Errorf("code block call is not syntax-highlighted: %+v", lines)
+	}
+}
+
+func TestRenderMarkdownSyntaxHighlighting(t *testing.T) {
+	src := "```go\nfunc climb(n int) string {\n\t// comment\n\tx := 42\n\treturn \"ok\"\n}\n```"
+	lines := RenderMarkdown(src, 100)
+	styles := map[string]bool{}
+	for _, token := range []string{"func", "climb", "int", "// comment", "42", "\"ok\""} {
+		if !hasStyledText(lines, token) {
+			t.Errorf("Chroma syntax highlighting missing token %q: %+v", token, lines)
+		}
+	}
+	for _, l := range lines {
+		for _, s := range l {
+			if s.Style != "" {
+				styles[s.Style] = true
+			}
+		}
+	}
+	if len(styles) < 3 {
+		t.Errorf("Chroma highlighted code with only %d distinct styles: %+v", len(styles), lines)
 	}
 }
 

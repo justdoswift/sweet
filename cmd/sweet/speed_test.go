@@ -26,12 +26,11 @@ func TestFormatTokenSpeedUsesCompactKiloAndChineseSeconds(t *testing.T) {
 	}
 }
 
-func TestSpeedStyleHasSixBandsAtExactBoundaries(t *testing.T) {
-	red := "38;2;239;68;68"
+func TestSpeedStyleHasFiveBandsAtExactBoundaries(t *testing.T) {
+	red := "38;2;229;72;77"
 	orange := "38;2;245;158;11"
-	green := "38;2;34;197;94"
-	pink := "38;2;236;72;153"
-	purple := "38;2;168;85;247"
+	green := "38;2;48;164;108"
+	cyan := "38;2;14;165;198"
 	blue := "38;2;59;130;246"
 	for _, tc := range []struct {
 		speed float64
@@ -43,10 +42,8 @@ func TestSpeedStyleHasSixBandsAtExactBoundaries(t *testing.T) {
 		{99.99, orange},
 		{100, green},
 		{149.99, green},
-		{150, pink},
-		{199.99, pink},
-		{200, purple},
-		{249.99, purple},
+		{150, cyan},
+		{249.99, cyan},
 		{250, blue},
 		{1000, blue},
 	} {

@@ -92,10 +92,10 @@ func (t *tui) refreshTheme() bool {
 	return true
 }
 
-// resolveThemeStyle maps Sweet's fixed ANSI styles onto Gexi's semantic theme
-// colors. Accent roles (36), links (34) and code (33) follow the theme accent,
-// while @warning keeps the theme's warning color so context alerts stay
-// distinct. Formatting parameters such as bold/underline are preserved.
+// resolveThemeStyle maps Sweet's semantic ANSI styles onto Gexi theme colors.
+// Only accent roles (36) follow the theme accent; @warning, success (32) and
+// danger (31) keep their semantic roles. Links and syntax highlighting use
+// their own truecolor/terminal-palette colors, so formatting stays diverse.
 func resolveThemeStyle(style string, tc themeColors) string {
 	if style == "" {
 		return ""
@@ -106,7 +106,7 @@ func resolveThemeStyle(style string, tc themeColors) string {
 		}
 		return "33"
 	}
-	if strings.HasPrefix(style, "38;2;") {
+	if strings.Contains(style, "38;2;") {
 		return style
 	}
 	parts := strings.Split(style, ";")
@@ -114,7 +114,7 @@ func resolveThemeStyle(style string, tc themeColors) string {
 	for i, p := range parts {
 		var repl string
 		switch p {
-		case "36", "34", "33":
+		case "36":
 			repl = tc.accent
 		case "32":
 			repl = tc.success

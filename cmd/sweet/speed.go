@@ -64,22 +64,20 @@ func formatTokenSpeed(speed float64) string {
 	}
 }
 
-// speedStyle maps a measured mean speed to the six fixed bands: red below 50,
-// orange 50-99.9, green 100-149.9, pink 150-199.9, purple 200-249.9, blue at
-// 250 and above. Truecolor SGR is kept intact by resolveThemeStyle so these
-// bands remain the same in every Gexi theme.
+// speedStyle maps a measured mean speed to a warm-to-cool five-band scale:
+// red below 50, orange 50-99.9, green 100-149.9, cyan 150-249.9 and blue
+// at 250 and above. Truecolor SGR is kept intact by resolveThemeStyle so the
+// speed meaning stays stable in every Gexi theme.
 func speedStyle(speed float64) string {
 	switch {
 	case speed < 50:
-		return "38;2;239;68;68" // red #ef4444
+		return "38;2;229;72;77" // red #e5484d
 	case speed < 100:
 		return "38;2;245;158;11" // orange #f59e0b
 	case speed < 150:
-		return "38;2;34;197;94" // green #22c55e
-	case speed < 200:
-		return "38;2;236;72;153" // pink #ec4899
+		return "38;2;48;164;108" // green #30a46c
 	case speed < 250:
-		return "38;2;168;85;247" // purple #a855f7
+		return "38;2;14;165;198" // cyan #0ea5c6
 	default:
 		return "38;2;59;130;246" // blue #3b82f6
 	}

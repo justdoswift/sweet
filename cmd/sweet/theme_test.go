@@ -28,10 +28,11 @@ func TestResolveThemeStyleMapsGexiSemanticColors(t *testing.T) {
 		{"1;4;36", "1;4;" + accent},
 		{"1;36", "1;" + accent},
 		{"36", accent},
-		{"33", accent},
-		{"1;33", "1;" + accent},
-		{"4;34", "4;" + accent},
-		{"2;34", "2;" + accent},
+		{"33", "33"},
+		{"1;33", "1;33"},
+		{"4;34", "4;34"},
+		{"2;34", "2;34"},
+		{"1;4;38;2;97;175;239", "1;4;38;2;97;175;239"},
 		{"32", success},
 		{"1;32", "1;" + success},
 		{"31", danger},
@@ -71,6 +72,7 @@ func TestRefreshThemeReloadsChangedSnapshot(t *testing.T) {
 }
 
 func TestThemeANSIUsesGexiThemeFromEnvironment(t *testing.T) {
+	t.Setenv("GEXI_THEME_FILE", "")
 	t.Setenv("GEXI_THEME_ACCENT", "#a9c7ad")
 	t.Setenv("GEXI_THEME_SUCCESS", "#99bd9b")
 	t.Setenv("GEXI_THEME_WARNING", "#d3bb8b")
@@ -91,6 +93,7 @@ func TestThemeANSIUsesGexiThemeFromEnvironment(t *testing.T) {
 }
 
 func TestThemeANSIWithoutGexiKeepsTerminalPalette(t *testing.T) {
+	t.Setenv("GEXI_THEME_FILE", "")
 	t.Setenv("GEXI_THEME_ACCENT", "")
 	t.Setenv("GEXI_THEME_SUCCESS", "")
 	t.Setenv("GEXI_THEME_WARNING", "")

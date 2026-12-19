@@ -237,11 +237,8 @@ func (b *mdBuilder) block(n ast.Node) {
 		}
 	case *ast.Heading:
 		b.blank()
-		style := "1;36"
-		if t.Level == 1 {
-			style = "1;4;36"
-		}
-		b.add(inlineSpans(t, b.src, style), nil, nil)
+		// Headings keep the body foreground; only weight distinguishes them.
+		b.add(inlineSpans(t, b.src, "1"), nil, nil)
 		b.blank()
 	case *ast.Paragraph:
 		b.add(inlineSpans(t, b.src, ""), nil, nil)
@@ -250,15 +247,16 @@ func (b *mdBuilder) block(n ast.Node) {
 	case *ast.FencedCodeBlock:
 		b.blank()
 		lines := t.Lines()
-		var spans []Span
+		var code strings.Builder
 		for i := 0; i < lines.Len(); i++ {
 			seg := lines.At(i)
-			text := strings.TrimSuffix(string(seg.Value(b.src)), "\n")
-			if i > 0 {
-				spans = append(spans, Span{Text: "\n"})
+			code.WriteString(strings.TrimSuffix(string(seg.Value(b.src)), "\n"))
+			if i+1 < lines.Len() {
+				code.WriteByte('\n')
 			}
-			spans = append(spans, Span{Text: text, Style: "33"})
 		}
+		lang := strings.TrimSpace(string(t.Language(b.src)))
+		spans := highlightCode(code.String(), lang)
 		prefix := []Span{{Text: "  ", Style: "2"}}
 		b.add(spans, prefix, prefix)
 		b.blank()
@@ -272,7 +270,7 @@ func (b *mdBuilder) block(n ast.Node) {
 			if i > 0 {
 				spans = append(spans, Span{Text: "\n"})
 			}
-			spans = append(spans, Span{Text: text, Style: "33"})
+			spans = append(spans, Span{Text: text})
 		}
 		prefix := []Span{{Text: "  ", Style: "2"}}
 		b.add(spans, prefix, prefix)
@@ -298,7 +296,7 @@ func (b *mdBuilder) block(n ast.Node) {
 			sub.block(c)
 		}
 		b.blank()
-		prefix := []Span{{Text: "│ ", Style: "36"}}
+		prefix := []Span{{Text: "│ ", Style: "2"}}
 		for _, line := range sub.lines {
 			b.lines = append(b.lines, append(append(Line(nil), prefix...), line...))
 		}
@@ -330,7 +328,7 @@ func (b *mdBuilder) block(n ast.Node) {
 }
 
 func (b *mdBuilder) listItem(item ast.Node, marker string) {
-	prefix := []Span{{Text: marker, Style: "36"}}
+	prefix := []Span{{Text: marker}}
 	cont := []Span{{Text: strings.Repeat(" ", DisplayWidth(marker)), Style: "2"}}
 	first := true
 	for c := item.FirstChild(); c != nil; c = c.NextSibling() {
@@ -374,7 +372,7 @@ func (b *mdBuilder) table(t *gast.Table) {
 		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 			style := ""
 			if header {
-				style = "1;36"
+				style = "1"
 			}
 			cells = append(cells, inlineSpans(c, b.src, style))
 		}
@@ -539,22 +537,22 @@ func nodeSpans(n ast.Node, src []byte, style string) []Span {
 	case *ast.String:
 		return []Span{{Text: string(t.Value), Style: style}}
 	case *ast.CodeSpan:
-		return []Span{{Text: textOf(n, src), Style: "1;33"}}
+		return []Span{{Text: textOf(n, src), Style: syntaxStyleInlineCode}}
 	case *ast.Emphasis:
 		if t.Level >= 2 {
 			return inlineSpans(t, src, withStyle(style, "1"))
 		}
 		return inlineSpans(t, src, withStyle(style, "3"))
 	case *ast.Link:
-		inner := inlineSpans(t, src, withStyle(style, "4;34"))
+		inner := inlineSpans(t, src, withStyle(style, syntaxStyleLink))
 		url := string(t.Destination)
 		if url != "" && url != textOf(t, src) {
-			inner = append(inner, Span{Text: " (" + url + ")", Style: "2;34"})
+			inner = append(inner, Span{Text: " (" + url + ")", Style: syntaxStyleLinkMuted})
 		}
 		return inner
 	case *ast.AutoLink:
 		url := string(t.URL(src))
-		return []Span{{Text: url, Style: withStyle(style, "4;34")}}
+		return []Span{{Text: url, Style: withStyle(style, syntaxStyleLink)}}
 	case *ast.Image:
 		return []Span{{Text: "🖼 " + textOf(t, src), Style: withStyle(style, "2")}}
 	case *gast.Strikethrough:
