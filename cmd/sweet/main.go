@@ -41,8 +41,8 @@ func main() {
 	noHarness := fs.Bool("no-harness", false, "start pi without the sweet harness extensions")
 	fusion := fs.Bool("fusion", false, "start in Fusion orchestrator mode (lead plans and delegates to helper subagents)")
 	planD := fs.Bool("plan-d", true, "use Sweet tool layer (default; set --plan-d=false for Pi's original tools)")
-	harnessVersion := fs.String("harness-version", "", "harness version: 0.0.1 (rollback) or 0.0.2 (default)")
-	planVariant := fs.String("plan-variant", "", "legacy alias: f = 0.0.1, f2 = 0.0.2")
+	harnessVersion := fs.String("harness-version", "", "harness version: 0.0.1 (rollback), 0.0.2 (default), or 0.0.6-beta (syntax guard)")
+	planVariant := fs.String("plan-variant", "", "legacy alias: f = 0.0.1, f2 = 0.0.2, f6 = 0.0.6-beta")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -121,6 +121,8 @@ func normalizeHarnessVersion(v string) string {
 		return "0.0.1"
 	case "0.0.2", "2", "f2":
 		return "0.0.2"
+	case "0.0.6-beta", "6", "f6":
+		return "0.0.6-beta"
 	default:
 		return ""
 	}
@@ -138,6 +140,8 @@ func withHarnessVersionEnv(env []string, harnessVersion, planVariant string) []s
 			v = "0.0.1"
 		case "f2":
 			v = "0.0.2"
+		case "f6":
+			v = "0.0.6-beta"
 		default:
 			v = "0.0.2"
 		}
@@ -145,6 +149,8 @@ func withHarnessVersionEnv(env []string, harnessVersion, planVariant string) []s
 	out = append(out, "SWEET_HARNESS_VERSION="+v)
 	if v == "0.0.1" {
 		out = append(out, "SWEET_PLAN_VARIANT=f")
+	} else if v == "0.0.6-beta" {
+		out = append(out, "SWEET_PLAN_VARIANT=f6")
 	} else {
 		out = append(out, "SWEET_PLAN_VARIANT=f2")
 	}

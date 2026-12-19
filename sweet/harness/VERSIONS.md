@@ -5,6 +5,16 @@ versions carry an explicit suffix such as `-beta`. Both stable versions below
 stay in the tree and can be selected at any time with `--harness-version`
 (or `SWEET_HARNESS_VERSION`).
 
+## 0.0.6-beta (experimental syntax-guard candidate, opt-in)
+
+- Select: `sweet --harness-version=0.0.6-beta` (legacy alias: `--plan-variant=f6`).
+- Prompt adds a short codemode JavaScript hygiene section (escape literal
+  backticks/interpolation; prefer edit/write for Markdown).
+- Before codemode runs, validates JS syntax with Bun.Transpiler (fallback
+  AsyncFunction), blocks invalid scripts with a precise original line/column
+  and source line, then applies the normal timeout injection only to valid
+  scripts. Default remains stable 0.0.2.
+
 ## 0.0.1 (preserved, rollback target)
 
 - Select: `sweet --harness-version=0.0.1` (legacy alias: `--plan-variant=f`).

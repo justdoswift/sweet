@@ -326,6 +326,9 @@ func TestWithHarnessVersionEnvReplacesInheritedValue(t *testing.T) {
 		{"", "f2", "0.0.2", "f2"},
 		{"", "", "0.0.2", "f2"},
 		{"f2", "", "0.0.2", "f2"},
+		{"0.0.6-beta", "", "0.0.6-beta", "f6"},
+		{"", "f6", "0.0.6-beta", "f6"},
+		{"f6", "", "0.0.6-beta", "f6"},
 	}
 	for _, tc := range cases {
 		env := withHarnessVersionEnv([]string{"HOME=/x", "SWEET_HARNESS_VERSION=0.0.1", "SWEET_PLAN_VARIANT=f", "TERM=x"}, tc.version, tc.planVariant)
