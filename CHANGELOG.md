@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.17
+
+- 修复开启多行输入后 Ctrl+C 无法打断正在运行的请求或退出的问题；Ctrl+D 等 Ctrl 组合键恢复。
+
 ## 0.0.16
 
 - 输入框支持多行输入：Enter 提交，Shift+Enter、Alt/Option+Enter 或 Ctrl+J 插入换行，输入框最多显示 3 行并随光标滚动。

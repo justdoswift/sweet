@@ -58,6 +58,64 @@ func TestInputCursorWithExplicitNewlines(t *testing.T) {
 	}
 }
 
+func TestEscapeKeyMapsEnhancedCtrlKeys(t *testing.T) {
+	cases := []struct {
+		seq  string
+		want keyKind
+	}{
+		{"99;5u", keyCtrlC},
+		{"99;6u", keyCtrlC},
+		{"100;5u", keyCtrlD},
+		{"117;5u", keyCtrlU},
+		{"108;5u", keyCtrlL},
+		{"111;5u", keyCtrlO},
+		{"112;5u", keyCtrlP},
+		{"116;5u", keyCtrlT},
+		{"118;5u", keyCtrlV},
+		{"106;5u", keyNewline},
+		{"13u", keyEnter},
+		{"13;2u", keyNewline},
+		{"13;5u", keyNewline},
+		{"27;5;99~", keyCtrlC},
+	}
+	for _, tc := range cases {
+		got, ok := escapeKey(tc.seq)
+		if !ok || got != tc.want {
+			t.Errorf("escapeKey(%q) = (%v, %v), want (%v, true)", tc.seq, got, ok, tc.want)
+		}
+	}
+}
+
+func TestReadKeysDecodesEnhancedCtrlCAndCtrlD(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString("a\x1b[99;5u\x1b[100;5u"); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	out := make(chan keyEvent, 8)
+	go readKeys(r, out)
+	var got []keyKind
+	for ev := range out {
+		got = append(got, ev.kind)
+	}
+	_ = r.Close()
+	want := []keyKind{keyRune, keyCtrlC, keyCtrlD}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
+	}
+}
+
+func TestCtrlCIdleQuits(t *testing.T) {
+	tui := &tui{width: 80}
+	tui.onKey(keyEvent{kind: keyCtrlC})
+	if !tui.quit {
+		t.Fatal("Ctrl+C while idle should quit")
+	}
+}
+
 func TestReadKeysMapsLFAndModifiedEnterToNewline(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {

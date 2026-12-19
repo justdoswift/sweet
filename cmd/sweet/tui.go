@@ -629,17 +629,70 @@ func mouseEvent(seq string) (keyEvent, bool) {
 	return keyEvent{kind: keyMouse, button: button, x: x, y: y, release: seq[len(seq)-1] == 'm'}, true
 }
 
+func enhancedControlKey(code, modifier int) (keyKind, bool) {
+	if modifier < 1 {
+		modifier = 1
+	}
+	bits := modifier - 1
+	ctrl := bits&4 != 0
+	if code == 13 {
+		if modifier == 1 {
+			return keyEnter, true
+		}
+		return keyNewline, true
+	}
+	if code == 9 {
+		return keyTab, true
+	}
+	if !ctrl {
+		return 0, false
+	}
+	switch code {
+	case 'c', 'C':
+		return keyCtrlC, true
+	case 'd', 'D':
+		return keyCtrlD, true
+	case 'u', 'U':
+		return keyCtrlU, true
+	case 'l', 'L':
+		return keyCtrlL, true
+	case 'o', 'O':
+		return keyCtrlO, true
+	case 'p', 'P':
+		return keyCtrlP, true
+	case 't', 'T':
+		return keyCtrlT, true
+	case 'v', 'V':
+		return keyCtrlV, true
+	case 'j', 'J':
+		return keyNewline, true
+	}
+	return 0, false
+}
+
 func escapeKey(seq string) (keyKind, bool) {
 	if seq == "" {
 		return 0, false
 	}
 	if strings.HasSuffix(seq, "u") {
-		// Kitty/CSI-u and other enhanced keyboard protocols encode modified
-		// Enter as CSI 13;<modifier>u.
+		// Kitty/CSI-u encodes modified keys as CSI codepoint[;modifier]u.
+		// With the enhanced keyboard protocol enabled for multiline input,
+		// Ctrl+C arrives as 99;5u instead of raw 0x03.
 		parts := strings.Split(strings.TrimSuffix(seq, "u"), ";")
-		if len(parts) >= 2 && parts[0] == "13" {
-			return keyNewline, true
+		code, err := strconv.Atoi(parts[0])
+		if err == nil {
+			modifier := 1
+			if len(parts) >= 2 {
+				mod := strings.SplitN(parts[1], ":", 2)[0]
+				if m, e := strconv.Atoi(mod); e == nil {
+					modifier = m
+				}
+			}
+			if k, ok := enhancedControlKey(code, modifier); ok {
+				return k, true
+			}
 		}
+		return 0, false
 	}
 	if seq[len(seq)-1] != '~' {
 		switch seq[len(seq)-1] {
@@ -673,10 +726,16 @@ func escapeKey(seq string) (keyKind, bool) {
 	case "13":
 		return keyNewline, true
 	case "27":
-		// xterm modifyOtherKeys: CSI 27;<modifier>;13~
+		// xterm modifyOtherKeys: CSI 27;<modifier>;<codepoint>~
 		parts := strings.Split(strings.TrimSuffix(seq, "~"), ";")
-		if len(parts) >= 3 && parts[2] == "13" {
-			return keyNewline, true
+		if len(parts) >= 3 {
+			code, err1 := strconv.Atoi(parts[2])
+			mod, err2 := strconv.Atoi(parts[1])
+			if err1 == nil && err2 == nil {
+				if k, ok := enhancedControlKey(code, mod); ok {
+					return k, true
+				}
+			}
 		}
 	}
 	return 0, false
