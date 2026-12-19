@@ -1721,6 +1721,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.removeItem(idx)
 		}
 		t.streamIdx, t.thinkIdx = -1, -1
+		if msg.StopReason == "stop" && !hasToolCall {
+			// The turn ended normally without a final checklist update; close
+			// out any stale pending items instead of leaving 0/4 on the badge.
+			t.completeChecklist()
+		}
 		if msg.StopReason == "error" && msg.ErrorMessage != "" {
 			t.items = append(t.items, item{kind: itemNote, text: "error: " + msg.ErrorMessage})
 		}

@@ -81,6 +81,29 @@ func (t *tui) applyChecklist(items []checklistItem) {
 	t.clampChecklistScroll()
 }
 
+// completeChecklist closes out a normally finished turn. The model is asked
+// to update the checklist itself, but if it writes the final answer without
+// that last call, leaving stale pending items on the badge is misleading. A
+// normal stop with no tool call means the turn is over; interrupted, errored,
+// or continuing turns keep the unfinished list for the next prompt.
+func (t *tui) completeChecklist() {
+	if len(t.checklist) == 0 {
+		return
+	}
+	items := make([]checklistItem, len(t.checklist))
+	copy(items, t.checklist)
+	changed := false
+	for i := range items {
+		if !items[i].completed() {
+			items[i].Status = "completed"
+			changed = true
+		}
+	}
+	if changed {
+		t.applyChecklist(items)
+	}
+}
+
 func (t *tui) checklistMaxScroll() int {
 	if t.checklistVisible <= 0 || len(t.checklist) <= t.checklistVisible {
 		return 0

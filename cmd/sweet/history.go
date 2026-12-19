@@ -110,6 +110,11 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 					}
 				}
 			}
+			if m.StopReason == "stop" && len(calls) == 0 {
+				// Mirror a live normal finish: an omitted final checklist write
+				// must not come back as unfinished work after reopening.
+				t.completeChecklist()
+			}
 			if m.Usage != nil && m.Usage.TotalTokens > 0 {
 				t.tokens = m.Usage.TotalTokens
 			}

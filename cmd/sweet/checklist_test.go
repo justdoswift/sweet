@@ -453,6 +453,120 @@ func TestChecklistRestoresNestedCodemodeCall(t *testing.T) {
 	}
 }
 
+func TestChecklistAutoCompletesOnNormalFinalAnswer(t *testing.T) {
+	todos := []checklistItem{
+		{Text: "Read code", Status: "in_progress"},
+		{Text: "Implement fix", Status: "pending"},
+		{Text: "Run tests", Status: "pending"},
+		{Text: "Report result", Status: "pending"},
+	}
+	tui := &tui{width: 100, height: 24, model: "m"}
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "checklist", Result: checklistEventResult(t, todos)})
+	rows := boxRows(tui.frame())
+	if got := rows[tui.height-2]; !strings.Contains(got, "0/4") {
+		t.Fatalf("badge before final answer = %q, want 0/4", got)
+	}
+	final, _ := json.Marshal(map[string]any{
+		"role": "assistant", "stopReason": "stop",
+		"content": []map[string]any{{"type": "text", "text": "Done."}},
+	})
+	tui.onEvent(sweet.Record{Type: "message_end", Message: final})
+	if done, total := checklistCounts(tui.checklist); done != total || total != 4 {
+		t.Fatalf("counts after final answer = %d/%d, want 4/4", done, total)
+	}
+	for i, it := range tui.checklist {
+		if it.Status != "completed" {
+			t.Errorf("item %d status = %q, want completed", i, it.Status)
+		}
+	}
+	rows = boxRows(tui.frame())
+	if got := rows[tui.height-2]; !strings.Contains(got, "4/4") {
+		t.Errorf("badge after final answer = %q, want 4/4", got)
+	}
+	tui.toggleChecklist()
+	popup := allRows(boxRows(tui.frame()), tui.height)
+	if strings.Count(popup, "✓") < 4 {
+		t.Errorf("completed popup missing checkmarks:\n%s", popup)
+	}
+}
+
+func TestChecklistAutoCompletionSkipsUnfinishedOutcomes(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{"aborted", `{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"Stopped."}]}`},
+		{"error", `{"role":"assistant","stopReason":"error","errorMessage":"boom","content":[{"type":"text","text":"Failed."}]}`},
+		{"length", `{"role":"assistant","stopReason":"length","content":[{"type":"text","text":"Truncated."}]}`},
+		{"tool-use", `{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"Working."},{"type":"toolCall","id":"c1","name":"codemode","arguments":{}}]}`},
+		{"stop-with-tool-call", `{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Working."},{"type":"toolCall","id":"c1","name":"codemode","arguments":{}}]}`},
+	}
+	todos := []checklistItem{
+		{Text: "Read code", Status: "in_progress"},
+		{Text: "Run tests", Status: "pending"},
+	}
+	for _, tc := range cases {
+		tui := &tui{width: 100, height: 24, model: "m"}
+		tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "checklist", Result: checklistEventResult(t, todos)})
+		tui.onEvent(sweet.Record{Type: "message_end", Message: json.RawMessage(tc.message)})
+		if done, total := checklistCounts(tui.checklist); done != 0 || total != 2 {
+			t.Errorf("%s: counts = %d/%d, want 0/2", tc.name, done, total)
+		}
+		if tui.checklist[0].Status != "in_progress" || tui.checklist[1].Status != "pending" {
+			t.Errorf("%s: statuses changed to %+v", tc.name, tui.checklist)
+		}
+		rows := boxRows(tui.frame())
+		if got := rows[tui.height-2]; !strings.Contains(got, "0/2") {
+			t.Errorf("%s: badge = %q, want 0/2", tc.name, got)
+		}
+	}
+}
+
+func TestChecklistRestoreHonorsNormalFinalAnswer(t *testing.T) {
+	incomplete := []checklistItem{
+		{Text: "Read code", Status: "in_progress"},
+		{Text: "Run tests", Status: "pending"},
+	}
+	toolCall, _ := json.Marshal(map[string]any{
+		"role": "assistant", "stopReason": "toolUse",
+		"content": []map[string]any{{
+			"type": "toolCall", "id": "call-chk", "name": "checklist",
+			"arguments": map[string]any{"todos": incomplete},
+		}},
+	})
+	toolResult, _ := json.Marshal(map[string]any{
+		"role": "toolResult", "toolCallId": "call-chk", "toolName": "checklist",
+		"details": map[string]any{"todos": incomplete}, "isError": false,
+	})
+	answer := func(stopReason string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{
+			"role": "assistant", "stopReason": stopReason,
+			"content": []map[string]any{{"type": "text", "text": "Done."}},
+		})
+		return raw
+	}
+
+	finished := &tui{width: 100, height: 24, model: "m"}
+	finished.restoreHistory([]json.RawMessage{toolCall, toolResult, answer("stop")})
+	if len(finished.checklist) != 0 {
+		t.Fatalf("normal final answer restored stale checklist: %+v", finished.checklist)
+	}
+	rows := boxRows(finished.frame())
+	if got := rows[finished.height-2]; strings.Contains(got, "0/2") {
+		t.Fatalf("finished session restored unfinished badge: %q", got)
+	}
+
+	interrupted := &tui{width: 100, height: 24, model: "m"}
+	interrupted.restoreHistory([]json.RawMessage{toolCall, toolResult, answer("aborted")})
+	if len(interrupted.checklist) != 2 {
+		t.Fatalf("aborted session checklist = %+v, want 2 unfinished items", interrupted.checklist)
+	}
+	rows = boxRows(interrupted.frame())
+	if got := rows[interrupted.height-2]; !strings.Contains(got, "0/2") {
+		t.Fatalf("aborted session badge = %q, want 0/2", got)
+	}
+}
+
 func TestChecklistPayloadShapes(t *testing.T) {
 	for _, raw := range []string{
 		`{"todos":[{"text":" A ","status":"completed"}]}`,
