@@ -2,8 +2,10 @@
 // sandbox timeout when a script has no // @options line, which disables the
 // sandbox's own 300s timer and lets a hung worker/nested call wait forever.
 // This extension injects (or caps) a finite timeout_ms on every codemode call.
-// Experimental 0.0.6-beta additionally preflights JavaScript syntax before
-// injection/execution and reports the original line, column and source line.
+// Preflights JavaScript syntax before injection/execution and reports the
+// original line, column and source line. Prompt guidance is always included
+// and unescaped template-string backticks are safely repaired only when the
+// repaired script parses cleanly.
 // Bash's default is 300s. Give the script a 30s turnaround after an inner
 // timeout returns a soft result, so the outer sandbox timer does not kill the
 // whole script before the nested tool can respond.
@@ -18,13 +20,6 @@ const CODEMODE_SYNTAX_GUIDANCE = [
 	"- For files containing Markdown backticks, prefer tools.edit or tools.write instead of embedding a Python heredoc inside bash.",
 	"- A syntax error stops the script before any tool call runs. The error reports the original script line and column; fix that line and retry.",
 ].join("\n");
-
-function syntaxGuardActive(): boolean {
-	const v = (process.env.SWEET_HARNESS_VERSION ?? "").trim().toLowerCase();
-	if (v === "0.0.6-beta" || v === "6" || v === "f6") return true;
-	if (v === "0.0.1" || v === "1" || v === "f" || v === "f1" || v === "0.0.2" || v === "2" || v === "f2") return false;
-	return (process.env.SWEET_PLAN_VARIANT ?? "").trim().toLowerCase() === "f6";
-}
 
 function configuredTimeoutMs(): number {
 	const raw = Number(process.env.SWEET_CODEMODE_TIMEOUT_MS ?? '');
@@ -90,10 +85,59 @@ function checkCodemodeSyntax(code: string): SyntaxProblem | null {
 	}
 }
 
-function formatSyntaxProblem(problem: SyntaxProblem): string {
-	return "Codemode script syntax error at line " + problem.line + ", column " + problem.column + ": " + problem.message + "\n" +
+function templateBacktickLikely(problem: SyntaxProblem, code: string): boolean {
+	const tick = String.fromCharCode(96);
+	if (!code.includes(tick)) return false;
+	return /unexpected end of string|unexpected end|unterminated|unexpected token|Unexpected number|Unexpected identifier|Unexpected string|expecting ';'|invalid increment/i.test(problem.message);
+}
+
+function unescapedBacktickPositions(code: string): number[] {
+	const tick = String.fromCharCode(96);
+	const positions: number[] = [];
+	for (let i = 0; i < code.length; i++) {
+		if (code[i] !== tick) continue;
+		let slashes = 0;
+		for (let j = i - 1; j >= 0 && code[j] === "\\"; j--) slashes++;
+		if (slashes % 2 === 0) positions.push(i);
+	}
+	return positions;
+}
+
+// tryRepairTemplateBackticks escapes the backticks inside one candidate
+// template literal and accepts the result only if the whole script parses.
+// Invalid scripts stay blocked; valid scripts are never touched.
+function tryRepairTemplateBackticks(code: string): string | null {
+	const positions = unescapedBacktickPositions(code);
+	if (positions.length < 3 || positions.length > 96) return null;
+	const tick = String.fromCharCode(96);
+	let attempts = 0;
+	for (let a = 0; a < positions.length - 2; a++) {
+		for (let b = positions.length - 1; b >= a + 2; b--) {
+			if (++attempts > 2000) return null;
+			let out = "";
+			let last = 0;
+			for (let k = a + 1; k < b; k++) {
+				const p = positions[k];
+				out += code.slice(last, p) + "\\" + tick;
+				last = p + 1;
+			}
+			out += code.slice(last);
+			if (checkCodemodeSyntax(out) === null) return out;
+		}
+	}
+	return null;
+}
+
+function formatSyntaxProblem(problem: SyntaxProblem, code: string): string {
+	let out = "Codemode script syntax error at line " + problem.line + ", column " + problem.column + ": " + problem.message + "\n" +
 		"Source: " + problem.lineText + "\n" +
 		"No commands or tools were run. Fix that line and retry. For embedded Markdown/Python text containing backticks or template interpolation, escape them or use tools.edit/tools.write.";
+	if (templateBacktickLikely(problem, code)) {
+		const tick = String.fromCharCode(96);
+		const interpolation = String.fromCharCode(36) + "{";
+		out += "\nLikely cause: an unescaped template-string backtick (" + tick + ") inside embedded Markdown/Python/code. Escape literal backticks as \\" + tick + " and interpolation as \\" + interpolation + ", or pass the content through tools.write/tools.edit without a template literal.";
+	}
+	return out;
 }
 
 function withTimeout(code: string, ms: number): string {
@@ -123,24 +167,27 @@ function withTimeout(code: string, ms: number): string {
 
 export default function (pi: any) {
 	if (typeof pi?.on !== 'function') return;
-	if (syntaxGuardActive()) {
-		try {
-			pi.on('before_agent_start', (event: any) => {
-				const sections = event?.systemPromptOptions?.sections;
-				if (sections) sections.sweet_codemode_syntax = CODEMODE_SYNTAX_GUIDANCE;
-			});
-		} catch {
-			// A Pi without prompt hooks must not break the session.
-		}
+	try {
+		pi.on('before_agent_start', (event: any) => {
+			const sections = event?.systemPromptOptions?.sections;
+			if (sections) sections.sweet_codemode_syntax = CODEMODE_SYNTAX_GUIDANCE;
+		});
+	} catch {
+		// A Pi without prompt hooks must not break the session.
 	}
 	try {
 		pi.on('tool_call', (event: any) => {
 			if (event?.toolName !== 'codemode') return;
 			const input = event?.input;
 			if (!input || typeof input !== 'object' || typeof input.code !== 'string' || input.code.trim() === '') return;
-			if (syntaxGuardActive()) {
-				const problem = checkCodemodeSyntax(input.code);
-				if (problem) return { block: true, reason: formatSyntaxProblem(problem) };
+			const problem = checkCodemodeSyntax(input.code);
+			if (problem) {
+				const repaired = tryRepairTemplateBackticks(input.code);
+				if (repaired !== null) {
+					input.code = repaired;
+				} else {
+					return { block: true, reason: formatSyntaxProblem(problem, input.code) };
+				}
 			}
 			input.code = withTimeout(input.code, configuredTimeoutMs());
 		});

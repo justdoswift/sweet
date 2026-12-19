@@ -40,9 +40,6 @@ func main() {
 	dir := fs.String("cwd", "", "working directory")
 	noHarness := fs.Bool("no-harness", false, "start pi without the sweet harness extensions")
 	fusion := fs.Bool("fusion", false, "start in Fusion orchestrator mode (lead plans and delegates to helper subagents)")
-	planD := fs.Bool("plan-d", true, "use Sweet tool layer (default; set --plan-d=false for Pi's original tools)")
-	harnessVersion := fs.String("harness-version", "", "harness version: 0.0.1 (rollback), 0.0.2 (default), or 0.0.6-beta (syntax guard)")
-	planVariant := fs.String("plan-variant", "", "legacy alias: f = 0.0.1, f2 = 0.0.2, f6 = 0.0.6-beta")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -75,7 +72,7 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
-	env := withHarnessVersionEnv(withFusionEnv(withPlanDEnv(withoutGexiEventsEnv(os.Environ()), *planD), *fusion), *harnessVersion, *planVariant)
+	env := withFusionEnv(withoutGexiEventsEnv(os.Environ()), *fusion)
 	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: env})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sweet:", err)
@@ -99,60 +96,6 @@ func withFusionEnv(env []string, on bool) []string {
 	out := withoutEnv(env, "SWEET_FUSION")
 	if on {
 		out = append(out, "SWEET_FUSION=1")
-	}
-	return out
-}
-
-// withPlanDEnv sets SWEET_PLAN_D for the Pi child according to --plan-d.
-// The Sweet tool layer is the default, so disabling it writes an explicit 0.
-func withPlanDEnv(env []string, on bool) []string {
-	out := withoutEnv(env, "SWEET_PLAN_D")
-	if on {
-		return append(out, "SWEET_PLAN_D=1")
-	}
-	return append(out, "SWEET_PLAN_D=0")
-}
-
-// normalizeHarnessVersion maps explicit harness versions and legacy Plan F
-// variant aliases to the two preserved versions. Empty means not set.
-func normalizeHarnessVersion(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "0.0.1", "1", "f", "f1":
-		return "0.0.1"
-	case "0.0.2", "2", "f2":
-		return "0.0.2"
-	case "0.0.6-beta", "6", "f6":
-		return "0.0.6-beta"
-	default:
-		return ""
-	}
-}
-
-// withHarnessVersionEnv selects one of the preserved harness versions for the
-// Pi child. --harness-version wins; otherwise legacy --plan-variant f/f2 maps
-// to 0.0.1/0.0.2; an unset value defaults to current 0.0.2.
-func withHarnessVersionEnv(env []string, harnessVersion, planVariant string) []string {
-	out := withoutEnv(withoutEnv(env, "SWEET_HARNESS_VERSION"), "SWEET_PLAN_VARIANT")
-	v := normalizeHarnessVersion(harnessVersion)
-	if v == "" {
-		switch strings.ToLower(strings.TrimSpace(planVariant)) {
-		case "f":
-			v = "0.0.1"
-		case "f2":
-			v = "0.0.2"
-		case "f6":
-			v = "0.0.6-beta"
-		default:
-			v = "0.0.2"
-		}
-	}
-	out = append(out, "SWEET_HARNESS_VERSION="+v)
-	if v == "0.0.1" {
-		out = append(out, "SWEET_PLAN_VARIANT=f")
-	} else if v == "0.0.6-beta" {
-		out = append(out, "SWEET_PLAN_VARIANT=f6")
-	} else {
-		out = append(out, "SWEET_PLAN_VARIANT=f2")
 	}
 	return out
 }
@@ -295,7 +238,7 @@ func handleEvent(client *sweet.Client, ev sweet.Record, s *turnState) bool {
 }
 
 // handleExtensionUI prints what an extension wants and answers its dialogs.
-// sweet 0.0.1 has no dialogs of its own, so every blocking request is
+// Sweet has no dialogs of its own, so every blocking request is
 // cancelled rather than left hanging.
 func handleExtensionUI(client *sweet.Client, ev sweet.Record, s *turnState) {
 	switch ev.Method {

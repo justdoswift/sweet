@@ -3,7 +3,7 @@
 // this folder with `-e`; an extension must only use Pi's documented
 // extension API, so updating Pi keeps working. Anything that fails to
 // register is skipped instead of breaking the session.
-export const HARNESS_VERSION = "0.0.1";
+export const HARNESS_VERSION = "0.0.3";
 
 export default function (pi: any) {
 	// Feature-detect before registering, so a Pi update that drops or

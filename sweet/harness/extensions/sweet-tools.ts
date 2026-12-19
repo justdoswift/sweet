@@ -1,8 +1,6 @@
 /**
  * Sweet's tool layer: the improved bash/read/edit/write tools used by the
- * default harness (Plan G). Set SWEET_PLAN_D=0 (sweet --plan-d=false) to use
- * Pi's original tools instead. Plan D's old prompt is archived under
- * sweet/harness/archive/plan-d.md and is not loaded.
+ * stable harness.
  *
  * It replaces Pi's four default tools:
  *
@@ -63,20 +61,10 @@ function positiveEnv(name: string): number {
 	return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function harnessVersion(): string {
-	const v = (process.env.SWEET_HARNESS_VERSION ?? "").trim().toLowerCase();
-	if (v === "0.0.1" || v === "1" || v === "f" || v === "f1") return "0.0.1";
-	if (v === "0.0.2" || v === "2" || v === "f2") return "0.0.2";
-	const legacy = (process.env.SWEET_PLAN_VARIANT ?? "").trim().toLowerCase();
-	return legacy === "f" ? "0.0.1" : "0.0.2";
-}
-
 function fractionEnv(name: string, fallback: number): number {
 	const raw = process.env[name];
-	// 0.0.2 (E1): an unset or empty fraction uses the intended default.
-	// 0.0.1 keeps its old behavior untouched so users can roll back.
-	if (harnessVersion() === "0.0.2" && (raw === undefined || raw.trim() === "")) return fallback;
-	const value = Number(raw ?? "");
+	if (raw === undefined || raw.trim() === "") return fallback;
+	const value = Number(raw);
 	return Number.isFinite(value) && value >= 0 && value < 1 ? value : fallback;
 }
 
@@ -592,7 +580,6 @@ function writeTool(cwd: string) {
 }
 
 export default function sweetTools(pi: ExtensionAPI) {
-	if (process.env.SWEET_PLAN_D === "0") return;
 	if (typeof pi?.registerTool !== "function") return;
 	const cwd = process.cwd();
 	pi.registerTool(bashTool() as any);

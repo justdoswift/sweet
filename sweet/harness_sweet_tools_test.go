@@ -93,9 +93,6 @@ func runToolLayerScript(t *testing.T, script string) []map[string]any {
 		t.Fatal(err)
 	}
 	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
-	// Sweet tool layer is the default: an unset/empty SWEET_PLAN_D keeps it enabled.
-	t.Setenv("SWEET_PLAN_D", "")
-	t.Setenv("SWEET_PLAN_VARIANT", "f")
 	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
 
 	args := append(HarnessArgs(), "--no-session")
@@ -248,14 +245,11 @@ text(JSON.stringify({w, e, r, bType: typeof b, bOutput: b.output, bExit: b.exit_
 		t.Fatal(err)
 	}
 	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
-	t.Setenv("SWEET_PLAN_D", "1")
-	t.Setenv("SWEET_PLAN_VARIANT", "f")
 	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
 
 	args := append(HarnessArgs(), "--no-session")
 	env := append(os.Environ(),
 		"PI_CODING_AGENT_DIR="+agentDir,
-		"SWEET_PLAN_D=1",
 		"SWEET_HARNESS_DIR="+os.Getenv("SWEET_HARNESS_DIR"),
 		"SWEET_OUTPUT_DIR="+os.Getenv("SWEET_OUTPUT_DIR"),
 	)

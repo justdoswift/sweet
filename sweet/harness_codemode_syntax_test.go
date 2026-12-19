@@ -9,7 +9,6 @@ import (
 )
 
 func TestCodemodeSyntaxGuardBlocksInvalidScriptWithOriginalLine(t *testing.T) {
-	t.Setenv("SWEET_HARNESS_VERSION", "0.0.6-beta")
 	sentinel := filepath.Join(t.TempDir(), "must-not-run")
 	script := "await tools.bash({command: \"touch " + sentinel + "\"});\nconst broken = ;\n"
 	reqs := runToolLayerScript(t, script)
@@ -18,7 +17,7 @@ func TestCodemodeSyntaxGuardBlocksInvalidScriptWithOriginalLine(t *testing.T) {
 	}
 	first, _ := json.Marshal(reqs[0])
 	if !strings.Contains(string(first), "Codemode script syntax") {
-		t.Errorf("candidate prompt missing codemode syntax guidance: %s", string(first)[:min(len(first), 1200)])
+		t.Errorf("stable prompt missing codemode syntax guidance: %s", string(first)[:min(len(first), 1200)])
 	}
 	second, _ := json.Marshal(reqs[1])
 	if !strings.Contains(string(second), "Codemode script syntax error at line 2") ||
@@ -31,7 +30,6 @@ func TestCodemodeSyntaxGuardBlocksInvalidScriptWithOriginalLine(t *testing.T) {
 }
 
 func TestCodemodeSyntaxGuardAllowsValidScript(t *testing.T) {
-	t.Setenv("SWEET_HARNESS_VERSION", "0.0.6-beta")
 	script := "const r = await tools.bash({command: \"echo syntax-guard-ok\"}); text(r.output);\n"
 	reqs := runToolLayerScript(t, script)
 	if len(reqs) < 2 {
@@ -39,6 +37,77 @@ func TestCodemodeSyntaxGuardAllowsValidScript(t *testing.T) {
 	}
 	second, _ := json.Marshal(reqs[1])
 	if !strings.Contains(string(second), "syntax-guard-ok") {
-		t.Errorf("valid candidate codemode script did not execute: %s", string(second)[:min(len(second), 1800)])
+		t.Errorf("valid codemode script did not execute: %s", string(second)[:min(len(second), 1800)])
+	}
+}
+
+func TestCodemodeTemplateRepair(t *testing.T) {
+	bt := string(rune(96))
+	cases := []struct {
+		name       string
+		script     string
+		blocked    bool
+		wantOutput string
+	}{
+		{
+			name:       "single template with inline code backticks",
+			script:     "const s = " + bt + "use " + bt + "code" + bt + " here" + bt + "; text(s);\n",
+			wantOutput: "use " + bt + "code" + bt + " here",
+		},
+		{
+			name:       "multiple backtick pairs in one template",
+			script:     "const s = " + bt + "a " + bt + "b" + bt + " and " + bt + "c" + bt + " d" + bt + "; text(s);\n",
+			wantOutput: "a " + bt + "b" + bt + " and " + bt + "c" + bt + " d",
+		},
+		{
+			name:       "valid interpolation is untouched",
+			script:     "const n = 2; const s = " + bt + "n=$" + "{n + 1}" + bt + "; text(s);\n",
+			wantOutput: "n=3",
+		},
+		{
+			name:    "non-backtick syntax error stays blocked",
+			script:  "const broken = ; text(\"must-not-run\");\n",
+			blocked: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reqs := runToolLayerScript(t, tc.script)
+			if len(reqs) < 2 {
+				t.Fatalf("requests = %d, want at least 2", len(reqs))
+			}
+			second, _ := json.Marshal(reqs[1])
+			body := string(second)
+			if tc.blocked {
+				for _, want := range []string{"Codemode script syntax error", "No commands or tools were run"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("blocked result missing %q: %s", want, body[:min(len(body), 2000)])
+					}
+				}
+				return
+			}
+			if strings.Contains(body, "No commands or tools were run") {
+				t.Errorf("script was blocked unexpectedly: %s", body[:min(len(body), 2000)])
+			}
+			if tc.wantOutput != "" && !strings.Contains(body, tc.wantOutput) {
+				t.Errorf("repaired/running script missing output %q: %s", tc.wantOutput, body[:min(len(body), 2000)])
+			}
+		})
+	}
+}
+
+func TestCodemodeTemplateBacktickDiagnosis(t *testing.T) {
+	bt := string(rune(96))
+	script := "const s = " + bt + "oops;\ntext(s);\n"
+	reqs := runToolLayerScript(t, script)
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want at least 2", len(reqs))
+	}
+	second, _ := json.Marshal(reqs[1])
+	body := string(second)
+	for _, want := range []string{"Codemode script syntax error at line", "Likely cause:", "No commands or tools were run"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("syntax diagnosis missing %q: %s", want, body[:min(len(body), 2000)])
+		}
 	}
 }

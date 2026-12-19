@@ -9,7 +9,7 @@ import (
 )
 
 // HarnessVersion is the version of sweet's embedded Pi harness.
-const HarnessVersion = "0.0.1"
+const HarnessVersion = "0.0.3"
 
 // harnessFiles is the harness source, compiled into sweet so the extensions
 // travel with the binary. They are written out only to a folder Pi can load
