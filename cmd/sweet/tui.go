@@ -231,6 +231,7 @@ type tui struct {
 	cwd            string
 	branch         string
 	scroll         int
+	scrollTotal    int // transcript lines at the last frame, for anchoring a scrolled viewport
 
 	showTools   bool // show tool-call summary rows; off by default (persisted via /tools)
 	expandTools bool
@@ -1372,6 +1373,9 @@ func (t *tui) send(text string, images []sweet.Image) {
 	if t.busy {
 		kind = "steer"
 	} else {
+		// A new task starts with a clean slate; the previous task's
+		// checklist badge should not linger until the model reports a new one.
+		t.applyChecklist(nil)
 		reportGexiEvent("turn.start", text, t.sessionID)
 		now := t.clockNow()
 		t.busy = true
@@ -2323,6 +2327,14 @@ func (t *tui) frame() string {
 	}
 
 	total := len(lines)
+	// scroll counts lines from the bottom. While the user is scrolled up,
+	// new output growing the transcript must not pull the viewport down:
+	// grow scroll by the same delta so the visible lines stay put. At the
+	// bottom (scroll == 0) it keeps following the tail.
+	if t.scroll > 0 && t.scrollTotal > 0 && total > t.scrollTotal {
+		t.scroll += total - t.scrollTotal
+	}
+	t.scrollTotal = total
 	maxScroll := 0
 	if total > transH {
 		maxScroll = total - transH
