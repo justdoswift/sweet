@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/justdoswift/sweet/sweet"
 )
 
 func TestNewlineKeyInsertsNewlineWithoutSubmitting(t *testing.T) {
@@ -19,6 +22,69 @@ func TestNewlineKeyInsertsNewlineWithoutSubmitting(t *testing.T) {
 	}
 	if tui.cursor != 3 {
 		t.Fatalf("cursor = %d, want 3", tui.cursor)
+	}
+}
+
+func TestInsertTextNormalizesTabsAndControls(t *testing.T) {
+	tui := &tui{width: 80}
+	tui.insertText("a\tb\r\nc\x07d\rE")
+	if got, want := string(tui.input), "a    b\ncd\nE"; got != want {
+		t.Fatalf("input = %q, want %q", got, want)
+	}
+	if tui.cursor != len([]rune("a    b\ncd\nE")) {
+		t.Fatalf("cursor = %d, want end of normalized input", tui.cursor)
+	}
+}
+
+func TestComposerWrapsLongInputInsideBorder(t *testing.T) {
+	cases := []struct {
+		name  string
+		width int
+		text  string
+	}{
+		{"ascii", 80, strings.Repeat("abcdefghij", 20)},
+		{"cjk", 80, strings.Repeat("中文内容", 15)},
+		{"narrow", 60, strings.Repeat("请检查这个非常长的输入是否会在输入框内换行 ", 5)},
+		{"wide", 122, strings.Repeat("abcdefghij", 25)},
+		{"tabs", 80, strings.Repeat("col1\tcol2\t", 12)},
+	}
+	for _, tc := range cases {
+		tui := &tui{width: tc.width, height: 20, model: "M"}
+		tui.insertText(tc.text)
+		if strings.ContainsRune(string(tui.input), '\t') {
+			t.Fatalf("%s: input still contains a tab", tc.name)
+		}
+		rows := frameSegments(tui.frame())
+		topRow := -1
+		for row := 1; row < tui.height; row++ {
+			if text := strings.Join(rows[row], ""); strings.Contains(text, "╭") {
+				topRow = row
+				break
+			}
+		}
+		if topRow < 0 {
+			t.Fatalf("%s: composer top border not found", tc.name)
+		}
+		top := strings.Join(rows[topRow], "")
+		boxW := sweet.DisplayWidth(top)
+		if boxW == 0 || boxW > tc.width {
+			t.Fatalf("%s: top border width = %d, terminal = %d", tc.name, boxW, tc.width)
+		}
+		inputRows := 0
+		for row := topRow + 1; row < tui.height; row++ {
+			line := strings.Join(rows[row], "")
+			if got := sweet.DisplayWidth(line); got != boxW {
+				t.Errorf("%s: row %d width = %d, want %d: %q", tc.name, row, got, boxW, line)
+			}
+			trimmed := strings.TrimLeft(line, " ")
+			if !strings.HasPrefix(trimmed, "│") || !strings.HasSuffix(line, "│") {
+				t.Errorf("%s: row %d lost a composer border: %q", tc.name, row, line)
+			}
+			inputRows++
+		}
+		if inputRows < 2 {
+			t.Errorf("%s: long input used %d composer rows, want at least 2", tc.name, inputRows)
+		}
 	}
 }
 

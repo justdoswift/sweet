@@ -893,11 +893,32 @@ func (t *tui) onKey(k keyEvent) {
 	}
 }
 
+// normalizeInputText turns pasted line endings into newlines and expands tabs
+// to spaces. Control characters have no reliable cell width in a terminal and
+// would otherwise draw past the composer border.
+func normalizeInputText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteString("    ")
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			// Drop terminal control bytes pasted from tool output.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // insertText inserts pasted text at the cursor. Newlines stay in the input
 // rather than submitting the prompt.
 func (t *tui) insertText(s string) {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
+	s = normalizeInputText(s)
 	rs := []rune(s)
 	if len(rs) == 0 {
 		return
@@ -2224,7 +2245,8 @@ func (t *tui) runningToolStatus() string {
 func (it *item) render(width int, expandTools bool) []sweet.Line {
 	switch it.kind {
 	case itemUser:
-		return sweet.WrapText(it.text, []sweet.Span{{Text: "› ", Style: "1;36"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "")
+		bar := []sweet.Span{{Text: "│ ", Style: "36"}}
+		return sweet.WrapText(it.text, bar, bar, width, "")
 	case itemAssistant:
 		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
 			it.lines = sweet.RenderMarkdown(it.text, width)

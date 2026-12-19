@@ -339,6 +339,29 @@ func TestFormatTokens(t *testing.T) {
 	}
 }
 
+func TestUserMessageUsesVerticalBarOnEveryLine(t *testing.T) {
+	it := item{kind: itemUser, text: "first line\n" + strings.Repeat("follow-up words ", 8)}
+	lines := it.render(60, false)
+	if len(lines) < 3 {
+		t.Fatalf("rendered %d lines, want multi-line message", len(lines))
+	}
+	for i, line := range lines {
+		text := lineText(line)
+		if !strings.HasPrefix(text, "│ ") {
+			t.Errorf("line %d = %q, want vertical bar prefix", i, text)
+		}
+		if strings.Contains(text, "›") {
+			t.Errorf("line %d still contains the old prompt marker: %q", i, text)
+		}
+		if line.Width() > 60 {
+			t.Errorf("line %d width = %d, want <= 60", i, line.Width())
+		}
+	}
+	if got := lineText(lines[0]); got != "│ first line" {
+		t.Errorf("first line = %q, want vertical bar and text", got)
+	}
+}
+
 func TestInputCursorOnWrappedLine(t *testing.T) {
 	// Ten CJK characters at inner width 10 take two lines of five.
 	lines := wrapInput([]rune("一二三四五六七八九十"), 10)
