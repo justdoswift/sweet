@@ -22,7 +22,7 @@ func newChecklistTaskClient(t *testing.T) *sweet.Client {
 		"    except Exception:\n" +
 		"        continue\n" +
 		"    if cmd.get(\"type\") in (\"prompt\", \"steer\"):\n" +
-		"        print(json.dumps({\"type\": \"response\", \"id\": cmd.get(\"id\"), \"command\": cmd[\"type\"], \"success\": True, \"data\": {\"disposition\": \"started\"}}), flush=True)\n"
+		"        print(json.dumps({\"type\": \"response\", \"id\": cmd.get(\"id\"), \"command\": cmd[\"type\"], \"success\": True, \"data\": {\"disposition\": \"queued\"}}), flush=True)\n"
 	if err := os.WriteFile(script, []byte(src), 0o755); err != nil {
 		t.Fatal(err)
 	}

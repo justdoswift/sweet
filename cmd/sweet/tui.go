@@ -132,6 +132,9 @@ type cmdResult struct {
 	resp    sweet.Record
 	err     error
 	payload string
+	text    string
+	shown   string
+	images  []sweet.Image
 }
 
 // modelInfo is one model Pi can switch to.
@@ -1527,41 +1530,74 @@ func (t *tui) sendSubmitted(text string, images []sweet.Image, shown string) {
 	t.histIdx = len(t.history)
 	t.items = append(t.items, item{kind: itemUser, text: shown})
 	t.streamIdx, t.thinkIdx = -1, -1
-	t.send(text, images)
+	t.send(text, images, shown)
 }
 
-func (t *tui) send(text string, images []sweet.Image) {
+// beginTurn starts a new local turn after Pi has accepted a prompt or
+// confirmed an idle run started (even if the local busy flag was stale).
+func (t *tui) beginTurn(text string) {
+	// A new task starts with a clean slate; the previous task's checklist
+	// badge should not linger until the model reports a new one.
+	t.applyChecklist(nil)
+	reportGexiEvent("turn.start", text, t.sessionID)
+	now := t.clockNow()
+	t.busy = true
+	t.streaming = false
+	t.thinkStarted = now
+	t.thinkText = ""
+	t.thinkingTokens = 0
+	t.turnBase = t.stats
+	t.stats.turns++
+	t.requestStarted = now
+	t.firstTokenAt = time.Time{}
+}
+
+func (t *tui) restoreFailedPrompt(r cmdResult) bool {
+	if r.text == "" && len(r.images) == 0 {
+		return false
+	}
+	if r.shown != "" {
+		for i := len(t.items) - 1; i >= 0; i-- {
+			if t.items[i].kind == itemUser && t.items[i].text == r.shown {
+				t.removeItem(i)
+				break
+			}
+		}
+	}
+	if len(t.history) > 0 && t.history[len(t.history)-1] == r.text {
+		t.history = t.history[:len(t.history)-1]
+		t.histIdx = len(t.history)
+	}
+	if len(t.input) > 0 && r.text != "" {
+		t.input = append(t.input, '\n')
+	}
+	t.input = append(t.input, []rune(r.text)...)
+	t.cursor = len(t.input)
+	t.images = append(t.images, r.images...)
+	t.scroll = 0
+	t.slashInputChanged()
+	return true
+}
+
+func (t *tui) send(text string, images []sweet.Image, shown string) {
 	kind := "prompt"
 	if t.busy {
 		kind = "steer"
 	} else {
-		// A new task starts with a clean slate; the previous task's
-		// checklist badge should not linger until the model reports a new one.
-		t.applyChecklist(nil)
-		reportGexiEvent("turn.start", text, t.sessionID)
-		now := t.clockNow()
-		t.busy = true
-		t.streaming = false
-		t.thinkStarted = now
-		t.thinkText = ""
-		t.thinkingTokens = 0
-		t.turnBase = t.stats
-		t.stats.turns++
-		t.requestStarted = now
-		t.firstTokenAt = time.Time{}
+		t.beginTurn(text)
 	}
 	t.trace.note("user_"+kind, map[string]any{"text": text, "images": len(images)})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), promptWaitTimeout())
 		defer cancel()
-		var resp sweet.Record
-		var err error
-		if kind == "steer" {
-			resp, err = t.client.Steer(ctx, text, images...)
-		} else {
-			resp, err = t.client.Prompt(ctx, text, images...)
+		// Always use prompt with streamingBehavior=steer. Pi starts a run when
+		// idle and queues it when running, so a stale local busy flag cannot
+		// strand the message in an idle steering queue.
+		resp, err := t.client.PromptWithBehavior(ctx, text, "steer", images...)
+		t.responses <- cmdResult{
+			kind: kind, resp: resp, err: err,
+			text: text, shown: shown, images: append([]sweet.Image(nil), images...),
 		}
-		t.responses <- cmdResult{kind: kind, resp: resp, err: err}
 	}()
 }
 
@@ -1578,7 +1614,11 @@ func (t *tui) onResponse(r cmdResult) {
 			t.requestStarted = time.Time{}
 			t.firstTokenAt = time.Time{}
 		}
-		t.items = append(t.items, item{kind: itemNote, text: "error: " + r.err.Error()})
+		note := "error: " + r.err.Error()
+		if t.restoreFailedPrompt(r) {
+			note += " · input restored"
+		}
+		t.items = append(t.items, item{kind: itemNote, text: note})
 		return
 	}
 	if !r.resp.Success {
@@ -1593,13 +1633,31 @@ func (t *tui) onResponse(r cmdResult) {
 		if msg == "" {
 			msg = "pi rejected the command"
 		}
-		t.items = append(t.items, item{kind: itemNote, text: "error: " + msg})
+		note := "error: " + msg
+		if t.restoreFailedPrompt(r) {
+			note += " · input restored"
+		}
+		t.items = append(t.items, item{kind: itemNote, text: note})
+		return
 	}
-	if r.kind == "prompt" && r.resp.Success {
+	if r.kind == "prompt" || r.kind == "steer" {
 		var data struct {
 			Disposition string `json:"disposition"`
 		}
-		if json.Unmarshal(r.resp.Data, &data) == nil && data.Disposition == "handled" {
+		disposition := ""
+		if json.Unmarshal(r.resp.Data, &data) == nil {
+			disposition = data.Disposition
+		}
+		if disposition != "" {
+			t.trace.note("prompt_response", map[string]any{"kind": r.kind, "disposition": disposition})
+		}
+		// If Pi was already idle even though local state still looked busy,
+		// prompt with steering behavior starts a new run. Bring local turn
+		// state in line so it is not treated as an extension of the old turn.
+		if r.kind == "steer" && disposition == "started" {
+			t.beginTurn(r.text)
+		}
+		if r.kind == "prompt" && disposition == "handled" {
 			t.busy = false
 			t.streaming = false
 			t.thinkStarted = time.Time{}
@@ -1623,6 +1681,8 @@ func (t *tui) abort() {
 func (t *tui) onEvent(ev sweet.Record) {
 	t.trace.event(ev)
 	switch ev.Type {
+	case "agent_start":
+		t.busy = true
 	case "compaction_start":
 		t.startCompaction()
 	case "compaction_end":

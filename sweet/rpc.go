@@ -276,7 +276,18 @@ type Image struct {
 
 // Prompt starts a run on a new user message, with optional image attachments.
 func (c *Client) Prompt(ctx context.Context, text string, images ...Image) (Record, error) {
+	return c.PromptWithBehavior(ctx, text, "", images...)
+}
+
+// PromptWithBehavior starts a run when Pi is idle and queues the message with
+// streamingBehavior ("steer" or "followUp") when Pi is already running. Pi's
+// separate steer command only enqueues and does not start an idle run, so
+// using prompt avoids leaving a message stranded after a turn settles.
+func (c *Client) PromptWithBehavior(ctx context.Context, text, streamingBehavior string, images ...Image) (Record, error) {
 	cmd := map[string]any{"type": "prompt", "message": text}
+	if streamingBehavior != "" {
+		cmd["streamingBehavior"] = streamingBehavior
+	}
 	if len(images) > 0 {
 		cmd["images"] = images
 	}
@@ -284,13 +295,10 @@ func (c *Client) Prompt(ctx context.Context, text string, images ...Image) (Reco
 }
 
 // Steer queues a message for the running agent, delivered after the current
-// assistant turn and its tool calls.
+// assistant turn and its tool calls. It uses prompt with streamingBehavior so
+// an idle Pi still starts a run instead of leaving the message stranded.
 func (c *Client) Steer(ctx context.Context, text string, images ...Image) (Record, error) {
-	cmd := map[string]any{"type": "steer", "message": text}
-	if len(images) > 0 {
-		cmd["images"] = images
-	}
-	return c.Call(ctx, cmd)
+	return c.PromptWithBehavior(ctx, text, "steer", images...)
 }
 
 // Abort stops the current run and waits for Pi to become idle.

@@ -402,13 +402,7 @@ func runPlainREPL(client *sweet.Client) int {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), promptWaitTimeout())
-			var resp sweet.Record
-			var err error
-			if busy {
-				resp, err = client.Steer(ctx, text)
-			} else {
-				resp, err = client.Prompt(ctx, text)
-			}
+			resp, err := client.PromptWithBehavior(ctx, text, "steer")
 			cancel()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "sweet:", err)
@@ -420,10 +414,20 @@ func runPlainREPL(client *sweet.Client) int {
 				prompt()
 				continue
 			}
-			if busy {
+			wasBusy := busy
+			var data struct {
+				Disposition string `json:"disposition"`
+			}
+			_ = json.Unmarshal(resp.Data, &data)
+			if wasBusy {
 				s.trace.note("user_steer", map[string]any{"text": text})
 			} else {
 				s.trace.note("user_prompt", map[string]any{"text": text, "images": 0})
+			}
+			if data.Disposition == "handled" && !wasBusy {
+				s.trace.note("user_handled", map[string]any{"text": text})
+				prompt()
+				continue
 			}
 			busy = true
 		case ev := <-client.Events():
