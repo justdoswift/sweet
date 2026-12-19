@@ -6,24 +6,121 @@ import (
 	"time"
 )
 
-// Magpie measures one reply as its output tokens over the decode window after
-// the first token, then reports the median of those reply speeds instead of
-// pooled tokens over pooled time. Very short windows and impossible bursts
-// cannot tell a streaming speed and are left out of the statistic.
+// Sweet measures a reply's speed the way Magpie's usage.DecodeOf does: the
+// reply's output tokens over its decode window, from its first output of any
+// kind to its end. Reasoning and tool-call tokens count as output. A reply
+// whose reasoning was counted but never streamed is credited with its answer
+// alone, from its first text. Windows too short or too fast to be a stream,
+// and replies a vendor held back and let go in one burst, tell no speed.
 const (
-	minMeasuredDecode = 100 * time.Millisecond
-	maxMeasuredSpeed  = 10000.0
+	minMeasuredDecodeMs = int64(100)
+	maxMeasuredSpeed    = int64(10000)
+	heldShare           = int64(4)
+	thinkPace           = int64(20)
+	heldWindowMs        = int64(1000)
 )
 
-func measuredReplySpeed(tokens int, decode time.Duration) (float64, bool) {
-	if tokens <= 0 || decode < minMeasuredDecode {
+// replyTiming is one reply's timing as Sweet observed it at its own end of
+// the stream. Durations are measured from the request's start. A zero
+// FirstReasoning means no reasoning stream was seen; a zero FirstText means
+// no answer text arrived (a reply of reasoning and a tool call, say). Flow is
+// how long the reply's content took to come, from a tenth of its content to
+// nine tenths spread over the whole; zero when stream timing is unknown.
+type replyTiming struct {
+	Total          time.Duration
+	FirstToken     time.Duration
+	FirstReasoning time.Duration
+	FirstText      time.Duration
+	Flow           time.Duration
+}
+
+// measuredReplySpeed applies Magpie's per-reply rules (usage.DecodeOf) to one
+// reply. It reports false when the reply's timing cannot tell a speed.
+func measuredReplySpeed(output, reasoning int, tm replyTiming) (float64, bool) {
+	ms := tm.Total.Milliseconds()
+	ttft := tm.FirstToken.Milliseconds()
+	if ttft <= 0 {
 		return 0, false
 	}
-	speed := float64(tokens) / decode.Seconds()
-	if speed > maxMeasuredSpeed {
+	think := tm.FirstReasoning.Milliseconds()
+	firstText := tm.FirstText.Milliseconds()
+	flow := tm.Flow.Milliseconds()
+
+	tokens := output
+	start, from := ttft, ttft
+	answer := output - reasoning
+	if reasoning > 0 && firstText > 0 {
+		from = firstText
+		switch {
+		case think <= 0:
+			// Reasoning counted but never streamed: the answer alone, from
+			// its first text.
+			tokens, start = answer, firstText
+		case reasoning > output:
+			return 0, false
+		case think < start:
+			start = think
+		}
+	}
+	w := ms - start
+	if tokens <= 0 || w < minMeasuredDecodeMs || int64(tokens)*1000 > maxMeasuredSpeed*w {
 		return 0, false
 	}
-	return speed, true
+	tail := ms - from
+	if flow > 0 && flow*heldShare < tail {
+		return 0, false
+	}
+	if w < heldWindowMs && start > heldShare*w {
+		return 0, false
+	}
+	if reasoning > 0 && firstText > 0 && int64(answer)*(firstText-ttft) > thinkPace*int64(reasoning)*tail {
+		return 0, false
+	}
+	return float64(int64(tokens)*1000) / float64(w), true
+}
+
+// streamMark is one point on the content timeline of the reply being
+// streamed: the cumulative bytes of reasoning, answer and tool-call
+// arguments received by at. tui records one per non-empty delta.
+type streamMark struct {
+	at     time.Time
+	length int
+}
+
+// contentFlow estimates Magpie's flow: the time between a tenth and nine
+// tenths of the content arriving, spread over the whole content. Zero when
+// no content or fewer than two distinct points were timed.
+func contentFlow(marks []streamMark) time.Duration {
+	if len(marks) == 0 {
+		return 0
+	}
+	total := marks[len(marks)-1].length
+	if total <= 0 {
+		return 0
+	}
+	tenth := (total + 9) / 10
+	nine := (total*9 + 9) / 10
+	var t10, t90 time.Time
+	for _, m := range marks {
+		if t10.IsZero() && m.length >= tenth {
+			t10 = m.at
+		}
+		if m.length >= nine {
+			t90 = m.at
+			break
+		}
+	}
+	if t10.IsZero() || t90.IsZero() {
+		return 0
+	}
+	span := t90.Sub(t10)
+	if span <= 0 {
+		// No time passed between a tenth and nine tenths of the content:
+		// too little was seen to tell how its writing flowed.
+		return 0
+	}
+	// The span covered 80% of the content; spread it over the whole.
+	return time.Duration(float64(span) / 0.8)
 }
 
 func diffSpeedSamples(a, b []float64) []float64 {

@@ -487,7 +487,7 @@ func (t *tui) resetSessionView() {
 	t.nestedStarts = map[string]nestedToolStart{}
 	t.thinkStarted = time.Time{}
 	t.requestStarted = time.Time{}
-	t.firstTokenAt = time.Time{}
+	t.resetReplyTiming()
 	t.scroll = 0
 }
 

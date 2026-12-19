@@ -218,16 +218,20 @@ type tui struct {
 	compactionEventSeen bool // a compaction_start/end event arrived for the current request
 	queued              []queuedPrompt
 
-	statsOpen      bool
-	stats          sessionStats
-	turnBase       sessionStats
-	sessionID      string
-	sessionFile    string
-	lastAnswer     string
-	requestStarted time.Time // when the current LLM request began
-	firstTokenAt   time.Time // when its first delta arrived
-	toolStarts     map[string]time.Time
-	nestedStarts   map[string]nestedToolStart
+	statsOpen        bool
+	stats            sessionStats
+	turnBase         sessionStats
+	sessionID        string
+	sessionFile      string
+	lastAnswer       string
+	requestStarted   time.Time    // when the current LLM request began
+	firstTokenAt     time.Time    // when its first delta arrived
+	firstReasoningAt time.Time    // when its first reasoning output arrived
+	firstTextAt      time.Time    // when its first answer text arrived
+	streamMarks      []streamMark // content arrival timeline of the reply being streamed
+	streamBytes      int          // cumulative streamed content bytes
+	toolStarts       map[string]time.Time
+	nestedStarts     map[string]nestedToolStart
 
 	model          string
 	modelID        string
@@ -1549,7 +1553,7 @@ func (t *tui) beginTurn(text string) {
 	t.turnBase = t.stats
 	t.stats.turns++
 	t.requestStarted = now
-	t.firstTokenAt = time.Time{}
+	t.resetReplyTiming()
 }
 
 func (t *tui) restoreFailedPrompt(r cmdResult) bool {
@@ -1612,7 +1616,7 @@ func (t *tui) onResponse(r cmdResult) {
 			t.streaming = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
-			t.firstTokenAt = time.Time{}
+			t.resetReplyTiming()
 		}
 		note := "error: " + r.err.Error()
 		if t.restoreFailedPrompt(r) {
@@ -1627,7 +1631,7 @@ func (t *tui) onResponse(r cmdResult) {
 			t.streaming = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
-			t.firstTokenAt = time.Time{}
+			t.resetReplyTiming()
 		}
 		msg := r.resp.Error
 		if msg == "" {
@@ -1662,7 +1666,7 @@ func (t *tui) onResponse(r cmdResult) {
 			t.streaming = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
-			t.firstTokenAt = time.Time{}
+			t.resetReplyTiming()
 			t.drainQueued()
 		}
 	}
@@ -1699,8 +1703,8 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.streaming = false
 			if t.busy && t.requestStarted.IsZero() {
 				t.requestStarted = t.clockNow()
-				t.firstTokenAt = time.Time{}
 			}
+			t.resetReplyTiming()
 		}
 	case "message_update":
 		if ev.Usage != nil && ev.Usage.TotalTokens > 0 {
@@ -1708,9 +1712,22 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 		a := ev.AssistantMessageEvent
 		if a != nil {
+			now := t.clockNow()
 			if !t.requestStarted.IsZero() && t.firstTokenAt.IsZero() &&
 				(a.Type == "thinking_start" || a.Type == "thinking_delta" || a.Type == "text_delta" || a.Type == "toolcall_start" || a.Type == "toolcall_delta") {
-				t.firstTokenAt = t.clockNow()
+				t.firstTokenAt = now
+			}
+			if !t.requestStarted.IsZero() {
+				if t.firstReasoningAt.IsZero() && (a.Type == "thinking_start" || a.Type == "thinking_delta") {
+					t.firstReasoningAt = now
+				}
+				if t.firstTextAt.IsZero() && a.Type == "text_delta" && a.Delta != "" {
+					t.firstTextAt = now
+				}
+				if a.Delta != "" && (a.Type == "thinking_delta" || a.Type == "text_delta" || a.Type == "toolcall_delta") {
+					t.streamBytes += len(a.Delta)
+					t.streamMarks = append(t.streamMarks, streamMark{at: now, length: t.streamBytes})
+				}
 			}
 			switch a.Type {
 			case "thinking_start":
@@ -1927,7 +1944,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 		if t.busy && !t.toolRunning() && t.requestStarted.IsZero() {
 			t.requestStarted = now
-			t.firstTokenAt = time.Time{}
+			t.resetReplyTiming()
 		}
 	case "extension_ui_request":
 		switch ev.Method {
@@ -1971,13 +1988,22 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.statusOverride = ""
 		t.thinkStarted = time.Time{}
 		t.requestStarted = time.Time{}
-		t.firstTokenAt = time.Time{}
+		t.resetReplyTiming()
 		t.toolStarts = map[string]time.Time{}
 		t.nestedStarts = map[string]nestedToolStart{}
 		t.streamIdx, t.thinkIdx = -1, -1
 		t.drainQueued()
 		t.maybeAutoCompactAfterTurn(ev)
 	}
+}
+
+// resetReplyTiming clears the per-request timing Sweet uses for speed.
+func (t *tui) resetReplyTiming() {
+	t.firstTokenAt = time.Time{}
+	t.firstReasoningAt = time.Time{}
+	t.firstTextAt = time.Time{}
+	t.streamMarks = t.streamMarks[:0]
+	t.streamBytes = 0
 }
 
 // finishLLMStep records one completed model call in the session statistics.
@@ -2001,7 +2027,28 @@ func (t *tui) finishLLMStep(usage *sweet.Usage, recordSpeed bool) {
 					t.stats.decodeTime += dec
 					t.stats.decodeTokens += usage.Output
 					if recordSpeed {
-						if speed, ok := measuredReplySpeed(usage.Output, dec); ok {
+						reasoning := 0
+						if usage.Reasoning != nil && *usage.Reasoning > 0 {
+							reasoning = *usage.Reasoning
+						}
+						tm := replyTiming{
+							Total:      d,
+							FirstToken: ttft,
+							Flow:       contentFlow(t.streamMarks),
+						}
+						if !t.firstReasoningAt.IsZero() {
+							tm.FirstReasoning = t.firstReasoningAt.Sub(t.requestStarted)
+							if tm.FirstReasoning < 0 {
+								tm.FirstReasoning = 0
+							}
+						}
+						if !t.firstTextAt.IsZero() {
+							tm.FirstText = t.firstTextAt.Sub(t.requestStarted)
+							if tm.FirstText < 0 {
+								tm.FirstText = 0
+							}
+						}
+						if speed, ok := measuredReplySpeed(usage.Output, reasoning, tm); ok {
 							t.stats.speedSamples = append(t.stats.speedSamples, speed)
 						}
 					}
@@ -2011,7 +2058,7 @@ func (t *tui) finishLLMStep(usage *sweet.Usage, recordSpeed bool) {
 	}
 	t.stats.steps++
 	t.requestStarted = time.Time{}
-	t.firstTokenAt = time.Time{}
+	t.resetReplyTiming()
 }
 
 func diffStats(a, b sessionStats) sessionStats {

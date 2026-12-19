@@ -6,7 +6,7 @@ import { Type } from "typebox";
 
 const TIMEOUT_MS = 180_000;
 
-const DESCRIPTION = `Run one ego-browser JavaScript round for web browsing. The script runs in ego-browser's own Node runtime (not Playwright, no imports); top-level await works, variables do not persist between rounds.
+const DESCRIPTION = `Run one ego-browser JavaScript round for web browsing. If a task involves operating a browser, use ego_browser (ego lite) unconditionally — it is the default and only route for any browser interaction; do not hesitate and do not substitute curl, wget, raw HTTP fetches, or another browser-automation tool. The script runs in ego-browser's own Node runtime (not Playwright, no imports); top-level await works, variables do not persist between rounds.
 - Task space: \`const task = await createTaskSpace("goal-name")\` for a new goal; \`const task = await useTaskSpace("goal-name")\` to continue the same goal; \`listTaskSpaces()\` lists spaces.
 - Page: \`const page = task.page("p1")\` (p1 exists when the space is created). \`await page.goto(url)\` waits for load. \`await page.snapshot()\` returns a compact accessibility tree with refs like \`@21\`; use \`page.snapshot({ scope: "full_page" })\` for the whole page. Snapshot before acting on an unseen element, snapshot again after the page changes, and print the snapshot last: \`console.log(await page.snapshot())\`.
 - Actions: \`page.click(target)\`, \`page.fill(target, text)\`, \`page.selectOption(target, { label })\`, \`page.hover(target)\`, \`page.dragAndDrop(from, to)\`, \`page.waitForSelector(target, { state })\`, \`page.waitForURL(url)\`, \`page.waitForFunction(fn, arg, options)\`, \`page.evaluate(fn, ...args)\`, \`page.screenshot({ path })\`, \`page.mouse.click(x, y)\`, \`page.keyboard.press(...)\`. Targets: \`@21\` (snapshot ref), \`loc=role:button[name='Sign in']\`, \`loc=css:...\`, \`text=...\`, \`xpath=...\`; a selector must match exactly one element.
@@ -21,8 +21,9 @@ export default function (pi: any) {
 			label: "Ego Browser",
 			description: DESCRIPTION,
 			promptSnippet:
-				"Run a JavaScript round in ego-browser to open pages, inspect them, fill forms, or test web apps",
+				"Run a JavaScript round in ego-browser (ego lite) — the default, go-to way to operate a browser",
 			promptGuidelines: [
+				"If a task involves operating a browser at all — opening or reading a page, clicking, filling a form, logging in, testing or inspecting a web app — use ego_browser (ego lite) unconditionally: no hesitation, no trying curl/wget/HTTP-fetch first, no other browser-automation route.",
 				"Use ego_browser for any web browsing, page inspection, form filling, or web app testing; its script runs with ego-browser's own TaskSpace/Page API (createTaskSpace/useTaskSpace, task.page, page.goto/snapshot/click/fill), not Playwright.",
 				"When using ego_browser, snapshot before acting on an unseen element, print the final snapshot last, and call task.finish({ keep: [] }) in a new round when the goal is done.",
 			],
