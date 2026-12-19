@@ -259,6 +259,74 @@ func TestChecklistRestoresFromHistory(t *testing.T) {
 	}
 }
 
+func TestChecklistRestoreSkipsFullyCompleted(t *testing.T) {
+	historyPair := func(id string, todos []checklistItem) []json.RawMessage {
+		args, _ := json.Marshal(map[string]any{"todos": todos})
+		assistant, _ := json.Marshal(map[string]any{
+			"role": "assistant",
+			"content": []map[string]any{{
+				"type": "toolCall", "id": id, "name": "checklist", "arguments": json.RawMessage(args),
+			}},
+		})
+		result, _ := json.Marshal(map[string]any{
+			"role":       "toolResult",
+			"toolCallId": id,
+			"toolName":   "checklist",
+			"details":    map[string]any{"todos": todos},
+			"isError":    false,
+		})
+		return []json.RawMessage{assistant, result}
+	}
+	steps := func(n, done int) []checklistItem {
+		items := make([]checklistItem, n)
+		for i := range items {
+			status := "pending"
+			if i < done {
+				status = "completed"
+			}
+			items[i] = checklistItem{Text: "Item " + string(rune('A'+i)), Status: status}
+		}
+		return items
+	}
+	newTUI := func() *tui { return &tui{width: 100, height: 24, model: "m"} }
+
+	tui := newTUI()
+	tui.restoreHistory(historyPair("c-pending", steps(5, 0)))
+	if len(tui.checklist) != 5 {
+		t.Fatalf("restored 0/5 checklist = %+v, want 5 items", tui.checklist)
+	}
+	rows := boxRows(tui.frame())
+	if got := rows[tui.height-2]; !strings.Contains(got, "0/5") || tui.checklistHit.row != tui.height-2 {
+		t.Fatalf("restored 0/5 badge = %q, hit=%+v", got, tui.checklistHit)
+	}
+
+	tui = newTUI()
+	tui.restoreHistory(historyPair("c-done", steps(5, 5)))
+	if len(tui.checklist) != 0 || tui.checklistOpen {
+		t.Fatalf("fully completed checklist was restored: %+v open=%v", tui.checklist, tui.checklistOpen)
+	}
+	rows = boxRows(tui.frame())
+	if got := rows[tui.height-2]; strings.Contains(got, "5/5") || tui.checklistHit.row != 0 {
+		t.Fatalf("fully completed badge still visible: row=%q hit=%+v", got, tui.checklistHit)
+	}
+
+	tui = newTUI()
+	tui.restoreHistory(append(historyPair("c-old-partial", steps(3, 1)), historyPair("c-finished", steps(3, 3))...))
+	if len(tui.checklist) != 0 {
+		t.Fatalf("later completed checklist did not clear earlier unfinished one: %+v", tui.checklist)
+	}
+
+	tui = newTUI()
+	tui.restoreHistory(append(historyPair("c-old-done", steps(3, 3)), historyPair("c-new-partial", steps(3, 1))...))
+	if len(tui.checklist) != 3 {
+		t.Fatalf("later unfinished checklist was not restored: %+v", tui.checklist)
+	}
+	rows = boxRows(tui.frame())
+	if got := rows[tui.height-2]; !strings.Contains(got, "1/3") || tui.checklistHit.row != tui.height-2 {
+		t.Fatalf("restored 1/3 badge = %q, hit=%+v", got, tui.checklistHit)
+	}
+}
+
 func TestChecklistBadgeOnTopBorderFitsWidths(t *testing.T) {
 	base := time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC)
 	todos := []checklistItem{

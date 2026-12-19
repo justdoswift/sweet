@@ -113,6 +113,12 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 			if m.Usage != nil && m.Usage.TotalTokens > 0 {
 				t.tokens = m.Usage.TotalTokens
 			}
+			if m.StopReason != "aborted" && m.StopReason != "error" {
+				if n := contextTokenCount(m.Usage); n > 0 {
+					t.contextTokens = n
+					t.contextKnown = true
+				}
+			}
 		case "toolResult":
 			if m.ToolName == "checklist" && !m.IsError {
 				if items, ok := parseChecklistPayload(m.Details); ok {
@@ -145,5 +151,11 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 				t.items[pos.item].tools[pos.tool].err = m.IsError
 			}
 		}
+	}
+	// A fully completed checklist is no longer a live task and should not
+	// reappear when a session is reopened. Incomplete lists still resume so
+	// unfinished work remains visible.
+	if done, total := checklistCounts(t.checklist); total > 0 && done == total {
+		t.applyChecklist(nil)
 	}
 }

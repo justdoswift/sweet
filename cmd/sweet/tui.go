@@ -225,6 +225,9 @@ type tui struct {
 	fusion         bool
 	trace          *sessionTrace
 	tokens         int
+	contextTokens  int    // latest valid assistant usage, for the context badge
+	contextWindow  int    // current model's context window
+	contextKnown   bool   // false until usage is valid (e.g. after compaction)
 	thinkingTokens int    // current assistant step's thinking token count
 	thinkText      string // streamed thinking text, only used to estimate tokens
 	thinkCJK       int    // incremental estimator: CJK runes seen in thinkText
@@ -394,9 +397,10 @@ func (t *tui) loadState() {
 	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_state"}); err == nil && resp.Success {
 		var state struct {
 			Model *struct {
-				ID       string `json:"id"`
-				Name     string `json:"name"`
-				Provider string `json:"provider"`
+				ID            string `json:"id"`
+				Name          string `json:"name"`
+				Provider      string `json:"provider"`
+				ContextWindow int    `json:"contextWindow"`
 			} `json:"model"`
 			ThinkingLevel string `json:"thinkingLevel"`
 			SessionFile   string `json:"sessionFile"`
@@ -405,6 +409,9 @@ func (t *tui) loadState() {
 		if json.Unmarshal(resp.Data, &state) == nil {
 			if state.Model != nil {
 				t.modelID, t.modelProvider = state.Model.ID, state.Model.Provider
+				if state.Model.ContextWindow > 0 {
+					t.contextWindow = state.Model.ContextWindow
+				}
 				if state.Model.Name != "" {
 					t.model = state.Model.Name
 				} else if state.Model.ID != "" {
@@ -1117,6 +1124,7 @@ func (t *tui) chooseModel() {
 		return
 	}
 	t.modelID, t.modelProvider = m.ID, m.Provider
+	t.contextWindow = m.ContextWindow
 	t.model = m.Name
 	if t.model == "" {
 		t.model = m.ID
@@ -1555,6 +1563,11 @@ func (t *tui) abort() {
 func (t *tui) onEvent(ev sweet.Record) {
 	t.trace.event(ev)
 	switch ev.Type {
+	case "compaction_start", "compaction_end":
+		// Pre-compaction usage no longer describes the live context; wait for
+		// the next assistant response to report the compacted size.
+		t.contextTokens = 0
+		t.contextKnown = false
 	case "message_start":
 		var msg struct {
 			Role string `json:"role"`
@@ -1629,6 +1642,12 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.streaming = false
 		if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
 			t.tokens = msg.Usage.TotalTokens
+		}
+		if msg.StopReason != "aborted" && msg.StopReason != "error" {
+			if n := contextTokenCount(msg.Usage); n > 0 {
+				t.contextTokens = n
+				t.contextKnown = true
+			}
 		}
 		t.finishLLMStep(msg.Usage)
 		var textB, thinkB strings.Builder
@@ -2531,11 +2550,7 @@ func (t *tui) frame() string {
 		t.checklistHit.x1 = left + badgeStart + 1
 		t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
 	}
-	n := contentW - 2
-	if n < 0 {
-		n = 0
-	}
-	put(h, sweet.Line{{Text: "╰" + strings.Repeat("─", n) + "╯", Style: "2"}})
+	put(h, t.composerBottomLine(contentW))
 	for i, label := range attachments {
 		spans := sweet.Line{{Text: "  ", Style: "2"}, {Text: label, Style: "2"}}
 		put(attachTop+i, boxRow(spans))

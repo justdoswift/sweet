@@ -412,6 +412,9 @@ func (t *tui) resetSessionView() {
 	t.stats = sessionStats{}
 	t.turnBase = sessionStats{}
 	t.tokens = 0
+	t.contextTokens = 0
+	t.contextWindow = 0
+	t.contextKnown = false
 	t.thinkingTokens = 0
 	t.thinkText = ""
 	t.thinkCJK, t.thinkOther = 0, 0
@@ -449,9 +452,10 @@ func (t *tui) onSlashResponse(r cmdResult) {
 	switch action {
 	case "model":
 		var m struct {
-			ID       string `json:"id"`
-			Name     string `json:"name"`
-			Provider string `json:"provider"`
+			ID            string `json:"id"`
+			Name          string `json:"name"`
+			Provider      string `json:"provider"`
+			ContextWindow int    `json:"contextWindow"`
 		}
 		if json.Unmarshal(r.resp.Data, &m) == nil {
 			if m.ID != "" {
@@ -459,6 +463,9 @@ func (t *tui) onSlashResponse(r cmdResult) {
 			}
 			if m.Provider != "" {
 				t.modelProvider = m.Provider
+			}
+			if m.ContextWindow > 0 {
+				t.contextWindow = m.ContextWindow
 			}
 			if m.Name != "" {
 				t.model = m.Name
@@ -517,6 +524,8 @@ func (t *tui) onSlashResponse(r cmdResult) {
 				msg += fmt.Sprintf(" · %d tokens before", data.TokensBefore)
 			}
 		}
+		t.contextTokens = 0
+		t.contextKnown = false
 		t.addSlashNote(msg)
 	case "copy":
 		var data struct {
