@@ -33,6 +33,15 @@ func diffSpeedSamples(a, b []float64) []float64 {
 	return append([]float64(nil), a[len(b):]...)
 }
 
+// latestReplySpeed returns the most recent completed reply's speed, matching
+// Magpie's per-request row rather than a session-wide aggregate.
+func latestReplySpeed(samples []float64) (float64, bool) {
+	if len(samples) == 0 {
+		return 0, false
+	}
+	return samples[len(samples)-1], true
+}
+
 // medianSpeed returns the median of the measured reply speeds. The input is
 // copied so callers keep their session history unchanged.
 func medianSpeed(samples []float64) (float64, bool) {
@@ -84,7 +93,7 @@ func speedStyle(speed float64) string {
 }
 
 func (t *tui) speedBadge() (label, style string, ok bool) {
-	speed, ok := medianSpeed(t.stats.speedSamples)
+	speed, ok := latestReplySpeed(t.stats.speedSamples)
 	if !ok {
 		return "--", "2", false
 	}

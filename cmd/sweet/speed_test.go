@@ -60,6 +60,36 @@ func TestSpeedStyleHasFiveBandsAtExactBoundaries(t *testing.T) {
 	}
 }
 
+func TestLatestSpeedBadgeUsesMostRecentValidRequest(t *testing.T) {
+	tui := &tui{stats: sessionStats{speedSamples: []float64{60, 120}}}
+	if label, style, ok := tui.speedBadge(); !ok || label != "120/秒" || style != speedStyle(120) {
+		t.Fatalf("speedBadge = %q/%q/%v, want latest 120/秒", label, style, ok)
+	}
+	tui.stats.speedSamples = []float64{60, 200000}
+	if label, style, ok := tui.speedBadge(); !ok || label != "200K/秒" || style != speedStyle(200000) {
+		t.Fatalf("speedBadge = %q/%q/%v, want latest 200K/秒", label, style, ok)
+	}
+}
+
+func TestFinishLLMStepSkipsAbortedSpeedSample(t *testing.T) {
+	base := time.Unix(1000, 0)
+	now := base.Add(3 * time.Second)
+	tui := &tui{now: func() time.Time { return now }}
+	tui.requestStarted = base
+	tui.firstTokenAt = base.Add(time.Second)
+	tui.finishLLMStep(&sweet.Usage{Output: 100}, true)
+	if len(tui.stats.speedSamples) != 1 || tui.stats.speedSamples[0] != 50 {
+		t.Fatalf("first sample = %v, want 50 tok/s", tui.stats.speedSamples)
+	}
+	now = base.Add(5 * time.Second)
+	tui.requestStarted = base
+	tui.firstTokenAt = base.Add(time.Second)
+	tui.finishLLMStep(&sweet.Usage{Output: 100}, false)
+	if len(tui.stats.speedSamples) != 1 {
+		t.Fatalf("aborted step changed speed samples: %v", tui.stats.speedSamples)
+	}
+}
+
 func TestMeasuredReplySpeedFiltersAndMedian(t *testing.T) {
 	if speed, ok := measuredReplySpeed(40, 4*time.Second); !ok || speed != 10 {
 		t.Fatalf("measuredReplySpeed(40, 4s) = %v, %v; want 10, true", speed, ok)

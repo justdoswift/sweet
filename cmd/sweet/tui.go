@@ -1707,7 +1707,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 				t.contextKnown = true
 			}
 		}
-		t.finishLLMStep(msg.Usage)
+		t.finishLLMStep(msg.Usage, msg.StopReason != "aborted" && msg.StopReason != "error")
 		var textB, thinkB strings.Builder
 		hasToolCall := false
 		for _, c := range msg.Content {
@@ -1919,7 +1919,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 }
 
 // finishLLMStep records one completed model call in the session statistics.
-func (t *tui) finishLLMStep(usage *sweet.Usage) {
+func (t *tui) finishLLMStep(usage *sweet.Usage, recordSpeed bool) {
 	now := t.clockNow()
 	if !t.requestStarted.IsZero() {
 		d := now.Sub(t.requestStarted)
@@ -1938,8 +1938,10 @@ func (t *tui) finishLLMStep(usage *sweet.Usage) {
 				if dec := now.Sub(t.firstTokenAt); dec > 0 {
 					t.stats.decodeTime += dec
 					t.stats.decodeTokens += usage.Output
-					if speed, ok := measuredReplySpeed(usage.Output, dec); ok {
-						t.stats.speedSamples = append(t.stats.speedSamples, speed)
+					if recordSpeed {
+						if speed, ok := measuredReplySpeed(usage.Output, dec); ok {
+							t.stats.speedSamples = append(t.stats.speedSamples, speed)
+						}
 					}
 				}
 			}
