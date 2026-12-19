@@ -32,11 +32,15 @@ func settingsPath() (string, error) {
 // loadSettings reads Sweet's saved preferences. A missing or unreadable file
 // falls back to the defaults instead of blocking startup.
 func loadSettings() settings {
-	var s settings
 	path, err := settingsPath()
 	if err != nil || path == "" {
-		return s
+		return settings{}
 	}
+	return loadSettingsFrom(path)
+}
+
+func loadSettingsFrom(path string) settings {
+	var s settings
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return s
@@ -48,6 +52,23 @@ func loadSettings() settings {
 		s.AutoCompactPercent = 0
 	}
 	return s
+}
+
+// refreshSettingsFile notices edits made outside this process, such as the
+// threshold changed from Gexi's Agent settings. A changed threshold also
+// checks whether the current context already meets it.
+func (t *tui) refreshSettingsFile() bool {
+	path, err := settingsPath()
+	if err != nil || path == "" {
+		return false
+	}
+	prefs := loadSettingsFrom(path)
+	if prefs.AutoCompactPercent == t.autoCompactPercent {
+		return false
+	}
+	t.autoCompactPercent = prefs.AutoCompactPercent
+	t.maybeAutoCompact()
+	return true
 }
 
 // saveCurrentSettings persists the live TUI preferences without dropping any

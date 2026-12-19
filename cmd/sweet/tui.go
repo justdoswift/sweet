@@ -370,9 +370,10 @@ func runTUI(client *sweet.Client, fusion bool) int {
 			}
 		case <-ticker.C:
 			themeChanged := t.refreshTheme()
+			settingsChanged := t.refreshSettingsFile()
 			if t.busy {
 				t.trace.maybeWriteSummary(15 * time.Second)
-			} else if !t.compacting && !themeChanged {
+			} else if !t.compacting && !themeChanged && !settingsChanged {
 				continue
 			}
 		case <-client.Done():
