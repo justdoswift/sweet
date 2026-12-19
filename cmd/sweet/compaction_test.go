@@ -124,8 +124,8 @@ func TestCompactionShowsLoadingAndQueuesInput(t *testing.T) {
 	tui := newCompactionTUI(client)
 	tui.now = func() time.Time { return now }
 
-	if bottom := boxRows(tui.frame())[tui.height]; !strings.Contains(bottom, "Context 50%") {
-		t.Fatalf("precondition bottom = %q, want Context 50%%", bottom)
+	if bottom := boxRows(tui.frame())[tui.height]; !strings.Contains(bottom, "50% · --") {
+		t.Fatalf("precondition bottom = %q, want 50%% · --", bottom)
 	}
 	tui.onEvent(compactionStartRecord())
 	if !tui.compacting {

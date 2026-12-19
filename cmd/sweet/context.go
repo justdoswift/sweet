@@ -34,14 +34,14 @@ func (t *tui) contextPercent() (percent int, ok bool) {
 
 // contextBadge returns the composer bottom border's context usage label.
 // Until a valid assistant usage is known (for example right after compaction)
-// it shows Context -- instead of a stale percentage.
+// it shows -- instead of a stale percentage.
 func (t *tui) contextBadge() (label, style string, ok bool) {
 	if t.contextWindow <= 0 {
 		return "", "", false
 	}
 	percent, known := t.contextPercent()
 	if !known {
-		return "Context --", "2", true
+		return "--", "2", true
 	}
 	switch {
 	case percent >= 90:
@@ -49,24 +49,60 @@ func (t *tui) contextBadge() (label, style string, ok bool) {
 	case percent >= 70:
 		style = "@warning"
 	}
-	return fmt.Sprintf("Context %d%%", percent), style, true
+	return fmt.Sprintf("%d%%", percent), style, true
 }
 
-// composerBottomLine draws the input box's bottom border with the context
-// usage label tucked in at the right, inside the border like the model on top.
-func (t *tui) composerBottomLine(contentW int) sweet.Line {
-	label, style, ok := t.compactionBadge()
-	if !ok {
-		label, style, ok = t.contextBadge()
+// bottomStatusSpans builds the composer's bottom-border status: compaction
+// progress while running, otherwise the context percentage followed by the
+// average reply speed. A known context keeps a -- speed placeholder until
+// the first measured reply arrives.
+func (t *tui) bottomStatusSpans() sweet.Line {
+	if label, style, ok := t.compactionBadge(); ok {
+		return sweet.Line{{Text: label, Style: style}}
 	}
-	labelW := sweet.DisplayWidth(label)
-	if ok && contentW < labelW+6 {
-		if i := strings.Index(label, " · "); i >= 0 {
-			label = label[:i]
-			labelW = sweet.DisplayWidth(label)
+	ctxLabel, ctxStyle, ctxOK := t.contextBadge()
+	speedLabel, speedStyle, speedOK := t.speedBadge()
+	if !ctxOK && !speedOK {
+		return nil
+	}
+	var spans sweet.Line
+	if ctxOK {
+		spans = append(spans, sweet.Span{Text: ctxLabel, Style: ctxStyle})
+	}
+	if ctxOK || speedOK {
+		if len(spans) > 0 {
+			spans = append(spans, sweet.Span{Text: " · ", Style: "2"})
+		}
+		if !speedOK {
+			speedLabel, speedStyle = "--", "2"
+		}
+		spans = append(spans, sweet.Span{Text: speedLabel, Style: speedStyle})
+	}
+	return spans
+}
+
+// composerBottomLine draws the input box's bottom border with context usage
+// and average reply speed tucked in at the right, inside the border like the
+// model on top. Narrow borders drop speed first, then the compaction elapsed
+// time, before giving up the whole status label.
+func (t *tui) composerBottomLine(contentW int) sweet.Line {
+	spans := t.bottomStatusSpans()
+	if len(spans) > 0 && contentW < spansWidth(spans)+6 {
+		if len(spans) == 1 {
+			if i := strings.Index(spans[0].Text, " · "); i >= 0 {
+				spans = sweet.Line{{Text: spans[0].Text[:i], Style: spans[0].Style}}
+			}
+		} else {
+			for i := len(spans) - 1; i >= 0; i-- {
+				if spans[i].Text == " · " {
+					spans = spans[:i]
+					break
+				}
+			}
 		}
 	}
-	if !ok || contentW < labelW+6 {
+	labelW := spansWidth(spans)
+	if labelW == 0 || contentW < labelW+6 {
 		n := contentW - 2
 		if n < 0 {
 			n = 0
@@ -75,9 +111,9 @@ func (t *tui) composerBottomLine(contentW int) sweet.Line {
 	}
 	dashes := contentW - labelW - 5
 	line := sweet.Line{{Text: "╰" + strings.Repeat("─", dashes), Style: "2"}}
+	line = append(line, sweet.Span{Text: " "})
+	line = append(line, spans...)
 	line = append(line,
-		sweet.Span{Text: " "},
-		sweet.Span{Text: label, Style: style},
 		sweet.Span{Text: " "},
 		sweet.Span{Text: "─", Style: "2"},
 		sweet.Span{Text: "╯", Style: "2"},

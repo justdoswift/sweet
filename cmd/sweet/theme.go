@@ -57,6 +57,9 @@ func resolveThemeStyle(style string, tc themeColors) string {
 		}
 		return "33"
 	}
+	if strings.HasPrefix(style, "38;2;") {
+		return style
+	}
 	parts := strings.Split(style, ";")
 	changed := false
 	for i, p := range parts {

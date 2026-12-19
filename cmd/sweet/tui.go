@@ -177,6 +177,7 @@ type sessionStats struct {
 	ttftSteps    int
 	decodeTime   time.Duration
 	decodeTokens int
+	speedSamples []float64 // measured per-reply output speeds for the median
 }
 
 // nestedToolStart tracks a tool call made inside codemode or a subagent so the
@@ -1934,6 +1935,9 @@ func (t *tui) finishLLMStep(usage *sweet.Usage) {
 				if dec := now.Sub(t.firstTokenAt); dec > 0 {
 					t.stats.decodeTime += dec
 					t.stats.decodeTokens += usage.Output
+					if speed, ok := measuredReplySpeed(usage.Output, dec); ok {
+						t.stats.speedSamples = append(t.stats.speedSamples, speed)
+					}
 				}
 			}
 		}
@@ -1955,6 +1959,7 @@ func diffStats(a, b sessionStats) sessionStats {
 		ttftSteps:    a.ttftSteps - b.ttftSteps,
 		decodeTime:   a.decodeTime - b.decodeTime,
 		decodeTokens: a.decodeTokens - b.decodeTokens,
+		speedSamples: diffSpeedSamples(a.speedSamples, b.speedSamples),
 	}
 }
 
@@ -1970,10 +1975,11 @@ func formatStatDuration(d time.Duration) string {
 }
 
 func decodeSpeed(s sessionStats) string {
-	if s.decodeTime <= 0 || s.decodeTokens <= 0 {
+	speed, ok := medianSpeed(s.speedSamples)
+	if !ok {
 		return "—"
 	}
-	return fmt.Sprintf("%.1f tok/s", float64(s.decodeTokens)/s.decodeTime.Seconds())
+	return fmt.Sprintf("%.1f tok/s", speed)
 }
 
 func firstTokenAvg(s sessionStats) string {
