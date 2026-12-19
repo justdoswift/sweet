@@ -344,7 +344,9 @@ func runTUI(client *sweet.Client, fusion bool) int {
 				t.quit = true
 			}
 		case <-ticker.C:
-			if !t.busy {
+			if t.busy {
+				t.trace.maybeWriteSummary(15 * time.Second)
+			} else {
 				continue
 			}
 		case <-client.Done():

@@ -53,6 +53,24 @@ type sessionTrace struct {
 	taskCalls      int
 	taskFailures   int
 	taskTimeMs     int64
+
+	// Usage and latency accounting for the session and the active task.
+	requests         int
+	inputTokens      int
+	outputTokens     int
+	cacheRead        int
+	cacheWrite       int
+	reasoningTokens  int
+	costUSD          float64
+	requestDurations []int64
+	taskRequests     int
+	taskInputTokens  int
+	taskOutputTokens int
+	taskCacheRead    int
+	taskCacheWrite   int
+	taskReasoning    int
+	taskCostUSD      float64
+	lastSummaryAt    time.Time
 }
 
 func traceDir() string {
@@ -147,6 +165,13 @@ func (tr *sessionTrace) note(kind string, fields map[string]any) {
 		if tr.taskStartMs < 0 {
 			tr.taskStartMs = now
 			tr.taskPrompt = prompt
+			tr.taskRequests = 0
+			tr.taskInputTokens = 0
+			tr.taskOutputTokens = 0
+			tr.taskCacheRead = 0
+			tr.taskCacheWrite = 0
+			tr.taskReasoning = 0
+			tr.taskCostUSD = 0
 		}
 		tr.mu.Unlock()
 	}
@@ -261,11 +286,20 @@ func (tr *sessionTrace) recordToolEvent(ev sweet.Record) {
 			"is_error":            ev.IsError,
 			"setup":               setup,
 		})
-		tr.recordOperation("tool", name, startMs, duration, !ev.IsError, map[string]any{
-			"tool_call_id":        ev.ToolCallID,
-			"parent_tool_call_id": parent,
-			"setup":               setup,
-		})
+		if parent == "" {
+			// Nested calls (codemode's bash/read/edit/...) are already part of
+			// their parent's duration; recording them too would double-count
+			// both calls and time in the stats view.
+			extra := map[string]any{
+				"tool_call_id":        ev.ToolCallID,
+				"parent_tool_call_id": parent,
+				"setup":               setup,
+			}
+			if ev.IsError {
+				extra["error"] = toolErrorText(ev.Result)
+			}
+			tr.recordOperation("tool", name, startMs, duration, !ev.IsError, extra)
+		}
 	}
 }
 
