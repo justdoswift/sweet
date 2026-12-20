@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,34 @@ func TestParseSessionTreeChoicesFollowsBranchesAndSkipsMetadata(t *testing.T) {
 	// u2 is deeper than u1, and u2's assistant sits inside its subtree.
 	if len(byID["u2"].prefix) <= len(byID["u1"].prefix) {
 		t.Errorf("tree indentation collapsed: u1=%q u2=%q", byID["u1"].prefix, byID["u2"].prefix)
+	}
+}
+
+func TestParseSessionTreeLinearChainStaysReadable(t *testing.T) {
+	const depth = 80
+	node := fmt.Sprintf(`{"entry":{"type":"message","id":"n%d","parentId":"n%d","message":{"role":"user","content":"消息 %d"}},"children":[]}`, depth-1, depth-2, depth-1)
+	for i := depth - 2; i >= 0; i-- {
+		parent := fmt.Sprintf(`"n%d"`, i-1)
+		if i == 0 {
+			parent = "null"
+		}
+		node = fmt.Sprintf(`{"entry":{"type":"message","id":"n%d","parentId":%s,"message":{"role":"user","content":"消息 %d"}},"children":[%s]}`, i, parent, i, node)
+	}
+	raw := []byte(fmt.Sprintf(`{"leafId":"n%d","tree":[%s]}`, depth-1, node))
+	choices := parseSessionTreeChoices(raw)
+	if len(choices) != depth {
+		t.Fatalf("choices = %d, want %d", len(choices), depth)
+	}
+	for _, c := range choices {
+		if c.prefix != "" {
+			t.Fatalf("linear chain row %q got %q indent, want no indent", c.label, c.prefix)
+		}
+	}
+	tui := &tui{width: 80, height: 28, model: "pi"}
+	tui.openSessionPicker(sessionPickerTree, choices)
+	frame := stripANSI(tui.frame())
+	if !strings.Contains(frame, "消息 79") {
+		t.Fatalf("deepest row label is not visible:\n%s", frame)
 	}
 }
 

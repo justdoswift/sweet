@@ -208,13 +208,17 @@ func parseSessionTreeChoices(raw json.RawMessage) []sessionChoice {
 
 	visible := filterSessionTree(data.Tree)
 	var out []sessionChoice
-	var walk func([]sessionTreeNode, string)
-	walk = func(nodes []sessionTreeNode, prefix string) {
+	var walk func([]sessionTreeNode, string, bool)
+	walk = func(nodes []sessionTreeNode, prefix string, connectors bool) {
 		for i, n := range nodes {
 			last := i == len(nodes)-1
-			branch, childPrefix := "├─ ", prefix+"│  "
-			if last {
-				branch, childPrefix = "└─ ", prefix+"   "
+			branch, childPrefix := "", prefix
+			if connectors {
+				if last {
+					branch, childPrefix = "└─ ", prefix+"   "
+				} else {
+					branch, childPrefix = "├─ ", prefix+"│  "
+				}
 			}
 			label, editorText, ok := sessionTreeLabel(n.Entry)
 			if !ok {
@@ -228,10 +232,13 @@ func parseSessionTreeChoices(raw json.RawMessage) []sessionChoice {
 				prefix: prefix + branch,
 				active: active[n.Entry.ID], current: n.Entry.ID == leaf,
 			})
-			walk(n.Children, childPrefix)
+			// A single-child chain continues its parent's line without adding
+			// an indent level, so a long linear session never pushes labels
+			// past the panel edge; only branch points open a new gutter.
+			walk(n.Children, childPrefix, len(n.Children) > 1)
 		}
 	}
-	walk(visible, "")
+	walk(visible, "", len(visible) > 1)
 	return out
 }
 
@@ -473,7 +480,11 @@ func (t *tui) sessionPickerLines(w, maxH int) []sweet.Line {
 		}
 		line := sweet.Line{{Text: lead, Style: leadStyle}}
 		if p.mode == sessionPickerTree {
-			line = append(line, sweet.Span{Text: c.prefix, Style: "2"})
+			prefix := c.prefix
+			if max := usable / 2; max > 0 && sweet.DisplayWidth(prefix) > max {
+				prefix = fitText(prefix, max)
+			}
+			line = append(line, sweet.Span{Text: prefix, Style: "2"})
 		}
 		if c.current {
 			line = append(line, sweet.Span{Text: "● ", Style: "1"})
