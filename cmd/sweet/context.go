@@ -57,8 +57,8 @@ func (t *tui) contextBadge() (label, style string, ok bool) {
 // average reply speed. A known context keeps a -- speed placeholder until
 // the first measured reply arrives.
 func (t *tui) bottomStatusSpans() sweet.Line {
-	if label, style, ok := t.compactionBadge(); ok {
-		return sweet.Line{{Text: label, Style: style}}
+	if spans, ok := t.compactionStatusSpans(); ok {
+		return spans
 	}
 	ctxLabel, ctxStyle, ctxOK := t.contextBadge()
 	speedLabel, speedStyle, speedOK := t.speedBadge()

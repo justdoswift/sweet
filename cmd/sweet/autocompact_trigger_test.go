@@ -40,7 +40,7 @@ func TestAutoCompactTriggersAutomaticallyAfterSettledTurn(t *testing.T) {
 		t.Fatalf("post-turn compaction should not start a prompt: busy=%v queued=%d history=%d", tui.busy, len(tui.queued), len(tui.history))
 	}
 	all := allRows(boxRows(tui.frame()), tui.height)
-	if !strings.Contains(all, "Context 71% >= threshold 70%") {
+	if !strings.Contains(all, "自动压缩：上下文 71%，阈值 70%") {
 		t.Fatalf("post-turn compaction frame missing reason:\n%s", all)
 	}
 	waitForCommandType(t, logPath, "compact")

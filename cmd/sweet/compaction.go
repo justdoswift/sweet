@@ -171,13 +171,15 @@ func (t *tui) requestAutoCompaction() {
 	t.contextTokens = 0
 	t.contextKnown = false
 	t.trace.note("auto_compact_request", map[string]any{"context_percent": percent, "threshold_percent": t.autoCompactPercent})
-	t.addSlashNote(fmt.Sprintf("Context %d%% >= threshold %d%% — compacting automatically…", percent, t.autoCompactPercent))
+	t.addSlashNote(fmt.Sprintf("自动压缩：上下文 %d%%，阈值 %d%%", percent, t.autoCompactPercent))
 	t.callSlash("compact", map[string]any{"type": "compact"}, 120*time.Second, "auto")
 }
 
-// compactionBadge replaces the context percentage on the composer's bottom
-// border while compaction runs, and reports the terminal failure afterward.
-func (t *tui) compactionBadge() (label, style string, ok bool) {
+// compactionStatusSpans replaces the context percentage on the composer's
+// bottom border while compaction runs, and reports a terminal failure after.
+// The live label is deliberately short so it survives narrow terminals; the
+// elapsed time is a separate span and drops first.
+func (t *tui) compactionStatusSpans() (sweet.Line, bool) {
 	if t.compacting {
 		elapsed := time.Duration(0)
 		if !t.compactionStarted.IsZero() {
@@ -186,17 +188,19 @@ func (t *tui) compactionBadge() (label, style string, ok bool) {
 				elapsed = 0
 			}
 		}
-		spinner := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
-		frame := int(elapsed/(125*time.Millisecond)) % len(spinner)
-		return fmt.Sprintf("%c Compacting… · %ds", spinner[frame], int(elapsed/time.Second)), "36", true
+		return sweet.Line{
+			{Text: "✻ 正在压缩", Style: "36"},
+			{Text: " · ", Style: "2"},
+			{Text: fmt.Sprintf("%ds", int(elapsed/time.Second)), Style: "2"},
+		}, true
 	}
 	if t.compactionErr != "" {
 		if t.compactionAborted {
-			return "Compaction cancelled", "31", true
+			return sweet.Line{{Text: "压缩已取消", Style: "33"}}, true
 		}
-		return "Compaction failed", "31", true
+		return sweet.Line{{Text: "压缩失败", Style: "31"}}, true
 	}
-	return "", "", false
+	return nil, false
 }
 
 func (t *tui) shouldQueuePrompt() bool {
@@ -257,40 +261,31 @@ func (t *tui) queuedPromptLines(innerW int) []sweet.Line {
 		innerW = 1
 	}
 	n := len(t.queued)
-	var state string
+	state := fmt.Sprintf("待发 %d 条", n)
+	detail := "等待发送"
 	switch {
 	case t.compacting:
-		if n > 1 {
-			state = fmt.Sprintf("待发 %d 条 · 等待压缩完成", n)
-		} else {
-			state = "待发 · 等待压缩完成"
-		}
+		detail = "压缩完成后发送"
 	case t.compactionErr != "":
-		if n > 1 {
-			state = fmt.Sprintf("待发 %d 条 · 等待重试压缩", n)
-		} else {
-			state = "待发 · 等待重试压缩"
-		}
-	default:
-		if n > 1 {
-			state = fmt.Sprintf("待发 %d 条 · 等待发送", n)
-		} else {
-			state = "待发 · 等待发送"
-		}
+		detail = "等待重试压缩"
 	}
-	hint := " · Esc 撤回"
-	header := state
-	prefix := sweet.Line{{Text: "⏳ ", Style: "36"}}
+	prefix := sweet.Line{{Text: "  ○ ", Style: "36"}}
 	prefixW := spansWidth(prefix)
+	line := append(sweet.Line{}, prefix...)
+	full := state + " · " + detail
 	avail := innerW - prefixW
 	if avail < 1 {
 		avail = 1
 	}
-	if sweet.DisplayWidth(header)+sweet.DisplayWidth(hint) <= avail {
-		header += hint
+	if sweet.DisplayWidth(full) <= avail {
+		line = append(line, sweet.Span{Text: state, Style: "36"}, sweet.Span{Text: " · " + detail, Style: "2"})
+		hint := "Esc 撤回"
+		if pad := avail - sweet.DisplayWidth(full) - sweet.DisplayWidth(hint); pad >= 2 {
+			line = append(line, sweet.Span{Text: strings.Repeat(" ", pad) + hint, Style: "2"})
+		}
+	} else {
+		line = append(line, sweet.Span{Text: fitPreview(full, avail), Style: "2"})
 	}
-	line := append(sweet.Line{}, prefix...)
-	line = append(line, sweet.Span{Text: fitPreview(header, avail), Style: "36"})
 	lines := []sweet.Line{line}
 	show := n
 	if show > 2 {
@@ -299,12 +294,12 @@ func (t *tui) queuedPromptLines(innerW int) []sweet.Line {
 	for i := 0; i < show; i++ {
 		preview := oneLinePreview(t.queued[i].shown)
 		lines = append(lines, sweet.Line{
-			{Text: "  › ", Style: "2"},
+			{Text: "  ↳ ", Style: "2"},
 			{Text: fitPreview(preview, innerW-4)},
 		})
 	}
 	if n > show {
-		more := fmt.Sprintf("  … +%d 条待发", n-show)
+		more := fmt.Sprintf("    … 另有 %d 条待发", n-show)
 		lines = append(lines, sweet.Line{{Text: fitPreview(more, innerW), Style: "2"}})
 	}
 	return lines

@@ -348,8 +348,6 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	t.draw()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	spinner := time.NewTicker(125 * time.Millisecond)
-	defer spinner.Stop()
 
 	for !t.quit {
 		select {
@@ -370,10 +368,6 @@ func runTUI(client *sweet.Client, fusion bool) int {
 				t.abort()
 			} else {
 				t.quit = true
-			}
-		case <-spinner.C:
-			if !t.compacting {
-				continue
 			}
 		case <-ticker.C:
 			themeChanged := t.refreshTheme()

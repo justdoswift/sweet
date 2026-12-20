@@ -132,12 +132,12 @@ func TestCompactionShowsLoadingAndQueuesInput(t *testing.T) {
 		t.Fatal("compaction_start should enter compacting state")
 	}
 	bottom := boxRows(tui.frame())[tui.height]
-	if !strings.Contains(bottom, "Compacting…") || strings.Contains(bottom, "Context") {
+	if !strings.Contains(bottom, "✻ 正在压缩") || strings.Contains(bottom, "Context") {
 		t.Fatalf("compacting bottom = %q, want loading instead of Context", bottom)
 	}
 	now = now.Add(5 * time.Second)
 	bottom = boxRows(tui.frame())[tui.height]
-	if !strings.Contains(bottom, "Compacting… · 5s") {
+	if !strings.Contains(bottom, "✻ 正在压缩 · 5s") {
 		t.Fatalf("compacting bottom after 5s = %q, want elapsed time", bottom)
 	}
 
@@ -163,7 +163,7 @@ func TestCompactionShowsLoadingAndQueuesInput(t *testing.T) {
 		t.Fatalf("prompt commands during compaction = %+v, want none", cmds)
 	}
 	all := allRows(boxRows(tui.frame()), tui.height)
-	if !strings.Contains(all, "待发 · 等待压缩完成") || !strings.Contains(all, "follow up") || !strings.Contains(all, "Esc 撤回") {
+	if !strings.Contains(all, "待发 1 条 · 压缩完成后发送") || !strings.Contains(all, "follow up") || !strings.Contains(all, "Esc 撤回") {
 		t.Fatalf("queued composer missing pending state or preview:\n%s", all)
 	}
 
@@ -189,7 +189,7 @@ func TestCompactionShowsLoadingAndQueuesInput(t *testing.T) {
 	if users := userItemTexts(tui.items); len(users) != 1 || !strings.Contains(users[0], "follow up") {
 		t.Fatalf("user transcript items = %+v, want drained prompt shown once", users)
 	}
-	if bottom := boxRows(tui.frame())[tui.height]; strings.Contains(bottom, "Compacting…") {
+	if bottom := boxRows(tui.frame())[tui.height]; strings.Contains(bottom, "正在压缩") {
 		t.Fatalf("loading survived compaction end: %q", bottom)
 	}
 }
@@ -272,11 +272,11 @@ func TestCompactionFailureKeepsQueuePausedAndEscWithdraws(t *testing.T) {
 	}
 	rows := boxRows(tui.frame())
 	bottom := rows[tui.height]
-	if !strings.Contains(bottom, "Compaction failed") || strings.Contains(bottom, "Compacting…") {
-		t.Fatalf("failure bottom = %q, want Compaction failed", bottom)
+	if !strings.Contains(bottom, "压缩失败") || strings.Contains(bottom, "正在压缩") {
+		t.Fatalf("failure bottom = %q, want 压缩失败", bottom)
 	}
 	all := allRows(rows, tui.height)
-	if !strings.Contains(all, "待发 · 等待重试压缩") || !strings.Contains(all, "keep me") {
+	if !strings.Contains(all, "待发 1 条 · 等待重试压缩") || !strings.Contains(all, "keep me") {
 		t.Fatalf("failure composer missing paused queue:\n%s", all)
 	}
 	foundReason := false
@@ -343,8 +343,8 @@ func TestCompactionCancelShowsStatusAndCtrlCAborts(t *testing.T) {
 		t.Fatalf("cancel state compacting=%v err=%q aborted=%v", tui.compacting, tui.compactionErr, tui.compactionAborted)
 	}
 	bottom := boxRows(tui.frame())[tui.height]
-	if !strings.Contains(bottom, "Compaction cancelled") || strings.Contains(bottom, "Compaction failed") {
-		t.Fatalf("cancel bottom = %q, want Compaction cancelled", bottom)
+	if !strings.Contains(bottom, "压缩已取消") || strings.Contains(bottom, "压缩失败") {
+		t.Fatalf("cancel bottom = %q, want 压缩已取消", bottom)
 	}
 	if len(tui.queued) != 1 || tui.busy {
 		t.Fatalf("cancel queued=%d busy=%v, want paused without sending", len(tui.queued), tui.busy)
@@ -443,8 +443,8 @@ func TestQueuedComposerFitsWidths(t *testing.T) {
 				t.Fatalf("width %d row %d is %d cells: %q", w, row, used, strings.Join(segs, ""))
 			}
 		}
-		if bottom := boxRows(tui.frame())[tui.height]; !strings.Contains(bottom, "Compacting…") {
-			t.Fatalf("width %d bottom = %q, want Compacting… even on narrow screens", w, bottom)
+		if bottom := boxRows(tui.frame())[tui.height]; !strings.Contains(bottom, "✻ 正在压缩") {
+			t.Fatalf("width %d bottom = %q, want compacting label even on narrow screens", w, bottom)
 		}
 	}
 }
@@ -484,11 +484,11 @@ func TestAutoCompactTriggersBeforeSendingWhenOverThreshold(t *testing.T) {
 		t.Fatalf("auto-compacted prompt sent early: busy=%v history=%+v", tui.busy, tui.history)
 	}
 	bottom := boxRows(tui.frame())[tui.height]
-	if !strings.Contains(bottom, "Compacting…") {
+	if !strings.Contains(bottom, "✻ 正在压缩") {
 		t.Fatalf("auto-compaction bottom = %q, want loading", bottom)
 	}
 	all := allRows(boxRows(tui.frame()), tui.height)
-	if !strings.Contains(all, "待发 · 等待压缩完成") || !strings.Contains(all, "Context 71% >= threshold 70%") {
+	if !strings.Contains(all, "待发 1 条 · 压缩完成后发送") || !strings.Contains(all, "自动压缩：上下文 71%，阈值 70%") {
 		t.Fatalf("auto-compaction frame missing pending/reason state:\n%s", all)
 	}
 	waitForCommandType(t, logPath, "compact")
@@ -584,8 +584,8 @@ func TestAutoCompactRPCErrorClearsLoadingAndPausesPrompt(t *testing.T) {
 	if len(tui.queued) != 1 || tui.queued[0].text != "wait after error" || tui.busy {
 		t.Fatalf("after request failure queued=%+v busy=%v, want paused prompt", tui.queued, tui.busy)
 	}
-	if bottom := boxRows(tui.frame())[tui.height]; !strings.Contains(bottom, "Compaction failed") {
-		t.Fatalf("bottom after RPC failure = %q, want Compaction failed", bottom)
+	if bottom := boxRows(tui.frame())[tui.height]; !strings.Contains(bottom, "压缩失败") {
+		t.Fatalf("bottom after RPC failure = %q, want 压缩失败", bottom)
 	}
 	if cmds := promptCommands(t, logPath); len(cmds) != 0 {
 		t.Fatalf("prompt sent after RPC failure: %+v", cmds)

@@ -98,8 +98,8 @@ func TestContextTracksUsageAndCompaction(t *testing.T) {
 	}
 
 	tui.onEvent(sweet.Record{Type: "compaction_start"})
-	if got := boxRows(tui.frame())[tui.height]; !strings.Contains(got, "Compacting…") || strings.Contains(got, "Context") || strings.Contains(got, "25%") {
-		t.Fatalf("compaction_start bottom border = %q, want only Compacting… loading", got)
+	if got := boxRows(tui.frame())[tui.height]; !strings.Contains(got, "✻ 正在压缩") || strings.Contains(got, "Context") || strings.Contains(got, "25%") {
+		t.Fatalf("compaction_start bottom border = %q, want only compacting loading", got)
 	}
 	tui.onEvent(sweet.Record{Type: "compaction_end"})
 	if got := boxRows(tui.frame())[tui.height]; !strings.Contains(got, "-- · --") || strings.Contains(got, "Context") {
