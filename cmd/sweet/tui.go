@@ -701,6 +701,10 @@ func enhancedControlKey(code, modifier int) (keyKind, bool) {
 	}
 	bits := modifier - 1
 	ctrl := bits&4 != 0
+	if code == 27 {
+		// Kitty/CSI-u sends a plain Esc as CSI 27u (or 27;1u).
+		return keyEsc, true
+	}
 	if code == 13 {
 		if modifier == 1 {
 			return keyEnter, true

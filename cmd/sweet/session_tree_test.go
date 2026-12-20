@@ -112,43 +112,92 @@ func TestParseForkChoicesNewestFirstAndKeepsFullText(t *testing.T) {
 	}
 }
 
-func TestSessionTreePickerNavigationAndMouseSelection(t *testing.T) {
+func TestSessionTreePickerDefaultsToUserMessagesAndTogglesFullTree(t *testing.T) {
 	tui := &tui{width: 80, height: 28, model: "pi", responses: make(chan cmdResult, 2)}
 	choices := []sessionChoice{
-		{id: "u1", text: "first", label: "你 · first", prefix: "├─ "},
-		{id: "a1", label: "助手 · second", prefix: "└─ ", active: true, current: true},
+		{id: "u1", user: true, text: "first", label: "你 · first", prefix: "", active: true},
+		{id: "a1", label: "助手 · reply", prefix: "", active: true},
+		{id: "u2", user: true, label: "你 · second", prefix: "", active: true},
+		{id: "a2", label: "助手 · current", prefix: "", active: true, current: true},
 	}
 	tui.openSessionPicker(sessionPickerTree, choices)
-	if !tui.sessionPicker.open || tui.sessionPicker.cursor != 1 {
-		t.Fatalf("opened picker cursor = %d, want current leaf at 1", tui.sessionPicker.cursor)
+	if !tui.sessionPicker.open || !tui.sessionPicker.userOnly || len(tui.sessionPicker.items) != 2 || tui.sessionPicker.cursor != 1 {
+		t.Fatalf("tree picker initial state = open:%v userOnly:%v items:%d cursor:%d, want user-only 2 rows at u2", tui.sessionPicker.open, tui.sessionPicker.userOnly, len(tui.sessionPicker.items), tui.sessionPicker.cursor)
 	}
-	frame := tui.frame()
-	plain := stripANSI(frame)
-	for _, want := range []string{"会话树", "2/2", "● ", "你 · first", "助手 · second", "Enter 切换分支"} {
+	plain := stripANSI(tui.frame())
+	for _, want := range []string{"只看我的消息", "2/2", "你 · first", "你 · second", "Tab 完整树", "Esc 关闭"} {
 		if !strings.Contains(plain, want) {
-			t.Errorf("tree panel missing %q:\n%s", want, plain)
+			t.Errorf("user-only tree panel missing %q:\n%s", want, plain)
 		}
 	}
-	if tui.sessionPicker.top == 0 || len(tui.sessionPicker.hits) == 0 {
+	if strings.Contains(plain, "助手 ·") {
+		t.Errorf("user-only tree panel leaked assistant rows:\n%s", plain)
+	}
+	if tui.sessionPicker.top == 0 || len(tui.sessionPicker.hits) != 2 {
 		t.Fatalf("tree panel bounds/hits missing: top=%d hits=%v", tui.sessionPicker.top, tui.sessionPicker.hits)
 	}
-	// Selecting by clicking the first row moves the cursor there, then Enter
-	// reduces to a no-client callSlash note; the panel closes first.
+
+	// Tab switches to the complete tree while keeping the selected user row.
+	tui.onKey(keyEvent{kind: keyTab})
+	if tui.sessionPicker.userOnly || len(tui.sessionPicker.items) != 4 || tui.sessionPicker.items[tui.sessionPicker.cursor].id != "u2" {
+		t.Fatalf("after Tab full tree = userOnly:%v items:%d cursor:%d", tui.sessionPicker.userOnly, len(tui.sessionPicker.items), tui.sessionPicker.cursor)
+	}
+	plain = stripANSI(tui.frame())
+	for _, want := range []string{"完整树", "你 · first", "助手 · reply", "你 · second", "助手 · current", "● "} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("full tree panel missing %q:\n%s", want, plain)
+		}
+	}
+	// Tab back hides assistant rows again and keeps the user row selected.
+	tui.onKey(keyEvent{kind: keyTab})
+	if !tui.sessionPicker.userOnly || len(tui.sessionPicker.items) != 2 || tui.sessionPicker.items[tui.sessionPicker.cursor].id != "u2" {
+		t.Fatalf("after second Tab = userOnly:%v items:%d cursor:%d", tui.sessionPicker.userOnly, len(tui.sessionPicker.items), tui.sessionPicker.cursor)
+	}
+
+	// Esc closes the tree picker.
+	tui.onKey(keyEvent{kind: keyEsc})
+	if tui.sessionPicker.open {
+		t.Fatal("Esc should close the tree picker")
+	}
+}
+
+func TestSessionTreePickerMouseSelectsUserRow(t *testing.T) {
+	tui := &tui{width: 80, height: 28, model: "pi", responses: make(chan cmdResult, 2)}
+	choices := []sessionChoice{
+		{id: "u1", user: true, text: "first", label: "你 · first"},
+		{id: "u2", user: true, text: "second", label: "你 · second"},
+	}
+	tui.openSessionPicker(sessionPickerTree, choices)
+	tui.frame()
+	if len(tui.sessionPicker.hits) == 0 {
+		t.Fatal("tree panel has no clickable rows")
+	}
 	for row, idx := range tui.sessionPicker.hits {
 		if idx == 0 {
 			tui.onMouse(keyEvent{kind: keyMouse, button: 0, x: 10, y: row})
 			if tui.sessionPicker.cursor != 0 || tui.sessionPicker.open {
 				t.Fatalf("mouse select: cursor=%d open=%v", tui.sessionPicker.cursor, tui.sessionPicker.open)
 			}
-			break
+			return
 		}
 	}
+	t.Fatal("first tree row is not clickable")
+}
+
+func TestSessionForkPickerKeys(t *testing.T) {
+	tui := &tui{width: 80, height: 28, model: "pi", responses: make(chan cmdResult, 2)}
 	tui.openSessionPicker(sessionPickerFork, []sessionChoice{{id: "u1", text: "first", label: "first"}, {id: "u2", label: "second"}})
+	if tui.sessionPicker.userOnly || len(tui.sessionPicker.items) != 2 {
+		t.Fatalf("fork picker should keep every message: userOnly=%v items=%d", tui.sessionPicker.userOnly, len(tui.sessionPicker.items))
+	}
 	tui.onKey(keyEvent{kind: keyDown})
 	if tui.sessionPicker.cursor != 1 {
 		t.Fatalf("down cursor = %d, want 1", tui.sessionPicker.cursor)
 	}
 	tui.onKey(keyEvent{kind: keyUp})
+	if tui.sessionPicker.cursor != 0 {
+		t.Fatalf("up cursor = %d, want 0", tui.sessionPicker.cursor)
+	}
 	tui.onKey(keyEvent{kind: keyEsc})
 	if tui.sessionPicker.open {
 		t.Fatal("Esc should close the fork picker")

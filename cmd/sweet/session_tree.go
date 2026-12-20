@@ -26,31 +26,35 @@ type sessionChoice struct {
 	text    string // user/custom message text to restore in the editor
 	label   string
 	prefix  string // tree connector prefix
+	user    bool   // a message the user sent, shown in the default /tree view
 	active  bool   // on the path from the root to the current leaf
 	current bool   // the current leaf itself
 }
 
 type sessionPicker struct {
-	open    bool
-	mode    sessionPickerMode
-	items   []sessionChoice
-	cursor  int
-	scroll  int
-	visible int
-	hitRel  map[int]int
-	hits    map[int]int
-	top     int
-	bottom  int
+	open     bool
+	mode     sessionPickerMode
+	all      []sessionChoice // every tree row, before the user-message filter
+	userOnly bool            // /tree starts on the user's own messages
+	items    []sessionChoice
+	cursor   int
+	scroll   int
+	visible  int
+	hitRel   map[int]int
+	hits     map[int]int
+	top      int
+	bottom   int
 }
 
 type sessionTreeEntry struct {
-	Type    string          `json:"type"`
-	ID      string          `json:"id"`
-	Parent  string          `json:"parentId"`
-	Message *sessionTreeMsg `json:"message"`
-	Content json.RawMessage `json:"content"`
-	Summary string          `json:"summary"`
-	Name    string          `json:"name"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Parent    string          `json:"parentId"`
+	Timestamp string          `json:"timestamp"`
+	Message   *sessionTreeMsg `json:"message"`
+	Content   json.RawMessage `json:"content"`
+	Summary   string          `json:"summary"`
+	Name      string          `json:"name"`
 }
 
 type sessionTreeMsg struct {
@@ -104,6 +108,16 @@ func sessionTreeParts(raw json.RawMessage) (text string, tools []string, images 
 		}
 	}
 	return strings.Join(parts, "\n"), tools, images
+}
+
+// sessionTreeClock formats an entry timestamp into a short local marker so a
+// user can pick the message they remember sending.
+func sessionTreeClock(ts string) string {
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return ""
+	}
+	return "[" + t.Local().Format("01-02 15:04") + "]"
 }
 
 func sessionTreePreview(s string, maxRunes int) string {
@@ -227,9 +241,13 @@ func parseSessionTreeChoices(raw json.RawMessage) []sessionChoice {
 			if n.Label != "" {
 				label = "[" + n.Label + "] " + label
 			}
+			if clock := sessionTreeClock(n.Entry.Timestamp); clock != "" {
+				label = clock + " " + label
+			}
+			isUser := n.Entry.Type == "message" && n.Entry.Message != nil && n.Entry.Message.Role == "user"
 			out = append(out, sessionChoice{
 				id: n.Entry.ID, text: editorText, label: label,
-				prefix: prefix + branch,
+				prefix: prefix + branch, user: isUser,
 				active: active[n.Entry.ID], current: n.Entry.ID == leaf,
 			})
 			// A single-child chain continues its parent's line without adding
@@ -269,21 +287,58 @@ func parseForkChoices(raw json.RawMessage) []sessionChoice {
 	return out
 }
 
-func (t *tui) openSessionPicker(mode sessionPickerMode, items []sessionChoice) {
-	cursor := 0
-	if mode == sessionPickerTree {
-		for i, c := range items {
-			if c.current {
-				cursor = i
-				break
-			}
+// sessionPickerItems filters the tree to the user's own messages when
+// requested. Fork rows keep every historical user prompt as supplied.
+func sessionPickerItems(all []sessionChoice, userOnly bool) []sessionChoice {
+	if !userOnly {
+		return append([]sessionChoice(nil), all...)
+	}
+	var out []sessionChoice
+	for _, c := range all {
+		if c.user {
+			out = append(out, c)
 		}
 	}
+	return out
+}
+
+func (t *tui) openSessionPicker(mode sessionPickerMode, items []sessionChoice) {
 	t.picker.open = false
 	t.checklistOpen = false
 	t.subagentOpen = false
 	t.statsOpen = false
-	t.sessionPicker = sessionPicker{open: true, mode: mode, items: items, cursor: cursor}
+	p := sessionPicker{open: true, mode: mode, all: append([]sessionChoice(nil), items...)}
+	if mode == sessionPickerTree {
+		p.userOnly = true
+		p.items = sessionPickerItems(p.all, true)
+		if len(p.items) == 0 {
+			p.userOnly = false
+			p.items = append([]sessionChoice(nil), p.all...)
+		}
+	} else {
+		p.items = append([]sessionChoice(nil), p.all...)
+	}
+	if len(p.items) > 0 {
+		if mode == sessionPickerTree {
+			// Start on the current leaf if it is shown, otherwise on the
+			// nearest active user message (the last active row in DFS order).
+			found := false
+			for i, c := range p.items {
+				if c.current {
+					p.cursor, found = i, true
+					break
+				}
+			}
+			if !found {
+				for i, c := range p.items {
+					if c.active {
+						p.cursor = i
+					}
+				}
+			}
+		}
+	}
+	t.sessionPicker = p
 }
 
 func (t *tui) closeSessionPicker() {
@@ -295,6 +350,45 @@ func (t *tui) closeSessionPicker() {
 func (t *tui) sessionPickerTopReset() {
 	t.sessionPicker.top, t.sessionPicker.bottom = 0, 0
 	t.sessionPicker.hits = nil
+}
+
+// toggleTreeFilter switches /tree between the user's own messages and the
+// complete tree, keeping the selected entry when it remains visible.
+func (t *tui) toggleTreeFilter() {
+	p := &t.sessionPicker
+	if p.mode != sessionPickerTree || len(p.all) == 0 {
+		return
+	}
+	keep := ""
+	if p.cursor >= 0 && p.cursor < len(p.items) {
+		keep = p.items[p.cursor].id
+	}
+	next := sessionPickerItems(p.all, !p.userOnly)
+	if len(next) == 0 {
+		return
+	}
+	p.userOnly = !p.userOnly
+	p.items = next
+	p.scroll = 0
+	for i, c := range p.items {
+		if c.id == keep {
+			p.cursor = i
+			return
+		}
+	}
+	found := false
+	for i, c := range p.items {
+		if c.current || c.active {
+			p.cursor, found = i, true
+		}
+		if c.current {
+			return
+		}
+	}
+	if !found {
+		p.cursor = len(p.items) - 1
+	}
+	t.clampSessionPicker()
 }
 
 func (t *tui) clampSessionPicker() {
@@ -332,6 +426,11 @@ func (t *tui) onSessionPickerKey(k keyEvent) {
 		p.cursor = 0
 	case keyEnd:
 		p.cursor = len(p.items) - 1
+	case keyTab:
+		if p.mode == sessionPickerTree {
+			t.toggleTreeFilter()
+		}
+		return
 	case keyEnter:
 		t.chooseSessionPicker()
 		return
@@ -442,7 +541,15 @@ func (t *tui) sessionPickerLines(w, maxH int) []sweet.Line {
 	t.clampSessionPicker()
 	title := "会话树"
 	hint := "↑↓ 选择 · Enter 切换分支 · Esc 关闭"
-	if p.mode == sessionPickerFork {
+	if p.mode == sessionPickerTree {
+		if p.userOnly {
+			title = "会话树 · 只看我的消息"
+			hint = "↑↓ 选择 · Tab 完整树 · Enter 切换 · Esc 关闭"
+		} else {
+			title = "会话树 · 完整树"
+			hint = "↑↓ 选择 · Tab 只看我的消息 · Enter 切换 · Esc 关闭"
+		}
+	} else if p.mode == sessionPickerFork {
 		title = "从历史消息创建分支"
 		hint = "↑↓ 选择 · Enter 创建分支 · Esc 关闭"
 	}

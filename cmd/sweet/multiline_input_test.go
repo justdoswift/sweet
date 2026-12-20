@@ -142,6 +142,8 @@ func TestEscapeKeyMapsEnhancedCtrlKeys(t *testing.T) {
 		{"13u", keyEnter},
 		{"13;2u", keyNewline},
 		{"13;5u", keyNewline},
+		{"27u", keyEsc},
+		{"27;1u", keyEsc},
 		{"27;5;99~", keyCtrlC},
 	}
 	for _, tc := range cases {
@@ -157,7 +159,7 @@ func TestReadKeysDecodesEnhancedCtrlCAndCtrlD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.WriteString("a\x1b[99;5u\x1b[100;5u"); err != nil {
+	if _, err := w.WriteString("a\x1b[99;5u\x1b[100;5u\x1b[27u"); err != nil {
 		t.Fatal(err)
 	}
 	_ = w.Close()
@@ -168,7 +170,7 @@ func TestReadKeysDecodesEnhancedCtrlCAndCtrlD(t *testing.T) {
 		got = append(got, ev.kind)
 	}
 	_ = r.Close()
-	want := []keyKind{keyRune, keyCtrlC, keyCtrlD}
+	want := []keyKind{keyRune, keyCtrlC, keyCtrlD, keyEsc}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("keys = %v, want %v", got, want)
 	}
