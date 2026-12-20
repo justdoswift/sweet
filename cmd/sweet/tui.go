@@ -278,6 +278,12 @@ type tui struct {
 	modelHit struct{ row, x1, x2 int }
 	picker   modelPicker
 
+	// /tree and /fork picker, and the result of navigating the session
+	// tree through the hidden Pi extension command.
+	sessionPicker sessionPicker
+	treeNavReady  bool
+	treeNavText   string
+
 	// Task checklist maintained by the model's checklist tool: the composer
 	// progress badge, its popup, and their mouse hit boxes.
 	checklist        []checklistItem
@@ -806,6 +812,10 @@ func (t *tui) onKey(k keyEvent) {
 		t.clearSelection()
 		t.clearCopiedNotice()
 	}
+	if t.sessionPicker.open && k.kind != keyMouse {
+		t.onSessionPickerKey(k)
+		return
+	}
 	if t.subagentOpen && k.kind != keyMouse {
 		t.onSubagentKey(k)
 		return
@@ -1247,6 +1257,9 @@ func (t *tui) chooseModel() {
 // painted screen. Releasing a drag copies the selected text immediately, as
 // Amp does; a plain click still toggles tools or opens the model picker.
 func (t *tui) onMouse(k keyEvent) {
+	if t.onSessionPickerMouse(k) {
+		return
+	}
 	if t.onSubagentMouse(k) {
 		return
 	}
@@ -1982,6 +1995,12 @@ func (t *tui) onEvent(ev sweet.Record) {
 		}
 	case "extension_ui_request":
 		switch ev.Method {
+		case "set_editor_text":
+			// A successful session tree navigation emits this with the text
+			// to put back in the editor; the prompt command completes next.
+			t.treeNavReady = true
+			t.treeNavText = ev.Text
+			t.setSessionDraft(ev.Text)
 		case "notify":
 			if text := ev.UIText(); text != "" {
 				t.items = append(t.items, item{kind: itemNote, text: text})
@@ -2607,6 +2626,9 @@ func (t *tui) buildFrame() *frameOutput {
 	if t.subagentOpen {
 		panel = t.subagentLines(contentW, contentBottom)
 	}
+	if t.sessionPicker.open {
+		panel = t.sessionPickerLines(contentW, contentBottom)
+	}
 	showingSlash := false
 	if len(panel) == 0 && t.slashVisible() {
 		panel = t.slashLines(contentW)
@@ -2717,6 +2739,7 @@ func (t *tui) buildFrame() *frameOutput {
 	t.slashTop, t.slashBottom = 0, 0
 	t.subagentHits = map[int]int{}
 	t.subagentTop, t.subagentBottom = 0, 0
+	t.sessionPickerTopReset()
 	if panelH > 0 {
 		t.pickerTop, t.pickerBottom = panelTop, panelTop+panelH-1
 		if t.checklistOpen {
@@ -2732,6 +2755,13 @@ func (t *tui) buildFrame() *frameOutput {
 			t.subagentTop, t.subagentBottom = panelTop, panelTop+panelH-1
 			for rel, idx := range t.subagentHitRel {
 				t.subagentHits[panelTop+rel] = idx
+			}
+		}
+		if t.sessionPicker.open {
+			t.sessionPicker.top, t.sessionPicker.bottom = panelTop, panelTop+panelH-1
+			t.sessionPicker.hits = map[int]int{}
+			for rel, idx := range t.sessionPicker.hitRel {
+				t.sessionPicker.hits[panelTop+rel] = idx
 			}
 		}
 		for rel, idx := range t.picker.hitModels {

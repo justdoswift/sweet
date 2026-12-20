@@ -237,10 +237,10 @@ func TestSlashSourceLabelsUseChinese(t *testing.T) {
 }
 
 func TestSlashPanelRendersAndMouseClickRunsCommand(t *testing.T) {
-	ui := &tui{width: 80, height: 24, model: "pi", input: []rune("/"), cursor: 1}
+	ui := &tui{width: 80, height: 30, model: "pi", input: []rune("/"), cursor: 1}
 	out := ui.frame()
 	plain := stripANSI(out)
-	for _, want := range []string{"命令", "/model", "/compact", "/autocompact", "/stats", "Tab 补全"} {
+	for _, want := range []string{"命令", "/model", "/compact", "/tree", "/fork", "/autocompact", "Tab 补全"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("slash panel missing %q in frame:\n%s", want, plain)
 		}
@@ -249,6 +249,10 @@ func TestSlashPanelRendersAndMouseClickRunsCommand(t *testing.T) {
 		t.Fatal("slash panel hit bounds were not recorded")
 	}
 
+	ui.input = []rune("/stats")
+	ui.cursor = len(ui.input)
+	ui.slashInputChanged()
+	ui.frame()
 	matches := ui.slashMatches()
 	statsIdx := -1
 	for i, c := range matches {

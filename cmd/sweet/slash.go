@@ -28,6 +28,8 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "thinking", Description: "设置或切换思考强度", ArgHint: "[level]", Builtin: true},
 	{Name: "new", Description: "开始新会话", Builtin: true},
 	{Name: "compact", Description: "压缩对话上下文", ArgHint: "[instructions]", Builtin: true},
+	{Name: "tree", Description: "浏览会话树，切换分支或回到旧消息", Builtin: true},
+	{Name: "fork", Description: "从历史用户消息创建新分支", Builtin: true},
 	{Name: "autocompact", Description: "上下文达到阈值时自动压缩", ArgHint: "[percent|off]", Builtin: true},
 	{Name: "tools", Description: "显示或隐藏工具调用摘要", ArgHint: "[on|off]", Builtin: true},
 	{Name: "stats", Description: "切换会话统计面板", Builtin: true},
@@ -69,7 +71,7 @@ func (t *tui) loadSlashCommands() {
 				var extra []slashCommand
 				for _, c := range data.Commands {
 					name := strings.TrimSpace(c.Name)
-					if name == "" || seen[strings.ToLower(name)] {
+					if name == "" || strings.EqualFold(name, sweetTreeCommand) || seen[strings.ToLower(name)] {
 						continue
 					}
 					seen[strings.ToLower(name)] = true
@@ -268,6 +270,18 @@ func (t *tui) runBuiltinSlash(name, args string) {
 		t.runThinkingSlash(args)
 	case "new":
 		t.callSlash("new", map[string]any{"type": "new_session"}, 15*time.Second, "")
+	case "tree":
+		if t.busy || t.compacting {
+			t.addSlashNote("请等待当前回合结束后再查看会话树")
+			return
+		}
+		t.callSlash("tree-data", map[string]any{"type": "get_tree"}, 5*time.Second, "")
+	case "fork":
+		if t.busy || t.compacting {
+			t.addSlashNote("请等待当前回合结束后再创建分支")
+			return
+		}
+		t.callSlash("fork-data", map[string]any{"type": "get_fork_messages"}, 5*time.Second, "")
 	case "compact":
 		if t.compacting {
 			t.addSlashNote("已在压缩中")
@@ -490,6 +504,9 @@ func (t *tui) resetSessionView() {
 	t.subagentDetailScroll = 0
 	t.subagentHits = nil
 	t.subagentHitRel = nil
+	t.sessionPicker.open = false
+	t.treeNavReady = false
+	t.treeNavText = ""
 	t.toolStarts = map[string]time.Time{}
 	t.nestedStarts = map[string]nestedToolStart{}
 	t.thinkStarted = time.Time{}
@@ -598,6 +615,45 @@ func (t *tui) onSlashResponse(r cmdResult) {
 		t.resetSessionView()
 		t.loadState()
 		t.addSlashNote("已开始新会话")
+	case "tree-data":
+		if choices := parseSessionTreeChoices(r.resp.Data); len(choices) > 0 {
+			t.openSessionPicker(sessionPickerTree, choices)
+		} else {
+			t.addSlashNote("当前会话还没有可切换的记录")
+		}
+	case "fork-data":
+		if choices := parseForkChoices(r.resp.Data); len(choices) > 0 {
+			t.openSessionPicker(sessionPickerFork, choices)
+		} else {
+			t.addSlashNote("还没有可从历史创建分支的消息")
+		}
+	case "tree-nav":
+		if !t.treeNavReady {
+			return
+		}
+		text := t.treeNavText
+		note := "已切换分支"
+		if text != "" {
+			note = "已切回该消息，原文已放回输入框；原分支仍留在会话树中"
+		} else {
+			note = "已切换分支，原分支仍留在会话树中"
+		}
+		t.sessionReload(text, note)
+	case "fork":
+		var data struct {
+			Text      string `json:"text"`
+			Cancelled bool   `json:"cancelled"`
+		}
+		_ = json.Unmarshal(r.resp.Data, &data)
+		if data.Cancelled {
+			t.addSlashNote("已取消创建分支")
+			return
+		}
+		note := "已创建分支，原会话保留"
+		if data.Text != "" {
+			note = "已创建分支，选中的消息已放回输入框；原会话保留"
+		}
+		t.sessionReload(data.Text, note)
 	case "compact":
 		if t.compactionErr != "" {
 			return
