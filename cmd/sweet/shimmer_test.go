@@ -9,7 +9,7 @@ import (
 	"github.com/justdoswift/sweet/sweet"
 )
 
-func TestShimmerAnimatesOnlyThinkingAndStreamingLabels(t *testing.T) {
+func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	now := base
 	view := &tui{
@@ -51,18 +51,78 @@ func TestShimmerAnimatesOnlyThinkingAndStreamingLabels(t *testing.T) {
 
 	view.streaming = false
 	view.items = []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true}}}}
-	if view.shimmerActive() {
-		t.Fatalf("tool-running status %q must not shimmer", view.status())
+	if got := view.status(); got != "正在运行 bash · 0s" {
+		t.Fatalf("tool-running status = %q", got)
 	}
-	for _, sp := range view.footerStatusSpans(view.status()) {
-		if strings.Contains(sp.Style, "38;2;") {
-			t.Fatalf("tool-running span shimmered: %+v", sp)
+	if !view.shimmerActive() {
+		t.Fatalf("tool-running status %q should shimmer", view.status())
+	}
+	run := view.footerStatusSpans(view.status())
+	label := "正在运行 bash"
+	if len(run) != len([]rune(label))+1 {
+		t.Fatalf("running spans = %+v, want per-rune label plus elapsed", run)
+	}
+	for i, r := range []rune(label) {
+		if run[i].Text != string(r) || !strings.HasPrefix(run[i].Style, "38;2;") {
+			t.Fatalf("running shimmer span %d = %+v, want per-rune truecolor", i, run[i])
+		}
+	}
+	if last := run[len(run)-1]; last.Style != "2" || !strings.Contains(last.Text, "0s") {
+		t.Fatalf("running elapsed span = %+v, want dim timer", last)
+	}
+	firstRun := append([]sweet.Span(nil), run...)
+	now = now.Add(400 * time.Millisecond)
+	nextRun := view.footerStatusSpans(view.status())
+	if firstRun[0].Style == nextRun[0].Style && firstRun[1].Style == nextRun[1].Style && firstRun[2].Style == nextRun[2].Style {
+		t.Fatal("running shimcolors did not move over time")
+	}
+
+	// A count of tools and the bare label share the same phase.
+	view.items = []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true}, {name: "read", running: true}}}}
+	if got := view.status(); got != "正在运行 2 个工具 · 0s" || !view.shimmerActive() {
+		t.Fatalf("multi-tool status = %q active=%v", got, view.shimmerActive())
+	}
+	if sp := view.footerStatusSpans("正在运行工具"); len(sp) == 0 || !strings.HasPrefix(sp[0].Style, "38;2;") {
+		t.Fatalf("bare running label spans = %+v", sp)
+	}
+
+	// Every non-empty status label at the footer shimmers, including labels
+	// that do not exist yet: there is no allowlist to extend when one is
+	// added later.
+	for _, label := range []string{"子代理", "子代理 sweet-worker", "子代理 2 个", "正在中止", "已复制", "复制失败", "正在运行工具", "等待你的批准", "压缩上下文"} {
+		sp := view.footerStatusSpans(label + " · 3s")
+		runes := []rune(label)
+		if len(sp) != len(runes)+1 {
+			t.Fatalf("%q spans = %+v, want per-rune label plus elapsed", label, sp)
+		}
+		for i, r := range runes {
+			if sp[i].Text != string(r) || !strings.HasPrefix(sp[i].Style, "38;2;") {
+				t.Fatalf("%q shimmer span %d = %+v, want per-rune truecolor", label, i, sp[i])
+			}
+		}
+		if last := sp[len(sp)-1]; last.Style != "2" || !strings.Contains(last.Text, "3s") {
+			t.Fatalf("%q elapsed span = %+v, want dim timer", label, last)
 		}
 	}
 
-	view.statusOverride = "正在中止"
+	for _, override := range []string{"正在中止", "已复制", "复制失败", "后台同步中"} {
+		view.statusOverride = override
+		if !view.shimmerActive() {
+			t.Fatalf("status override %q should shimmer", override)
+		}
+		for _, sp := range view.footerStatusSpans(view.status()) {
+			if !strings.HasPrefix(sp.Style, "38;2;") {
+				t.Fatalf("override %q span did not shimmer: %+v", override, sp)
+			}
+		}
+	}
+
+	// Idle with nothing to say has no footer label and must not animate.
+	view.statusOverride = ""
+	view.busy = false
+	view.items = nil
 	if view.shimmerActive() {
-		t.Fatal("status override must not shimmer")
+		t.Fatal("idle footer must not shimmer")
 	}
 }
 

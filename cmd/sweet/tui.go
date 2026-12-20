@@ -2968,8 +2968,8 @@ func (t *tui) topbarLine(contentW int) sweet.Line {
 	return joinLineSides(left, right, contentW)
 }
 
-// footerStatusSpans styles the phase word quietly and the running tool with
-// the terminal theme's accent color, keeping the elapsed time dim.
+// footerStatusSpans shimmers every status label in the footer, and keeps the
+// elapsed time dim.
 func (t *tui) footerStatusSpans(status string) []sweet.Span {
 	if status == "" {
 		return nil
@@ -2979,18 +2979,8 @@ func (t *tui) footerStatusSpans(status string) []sweet.Span {
 		main, rest = status[:i], status[i+len(" · "):]
 	}
 	var spans []sweet.Span
-	switch {
-	case strings.HasPrefix(main, "正在运行 "):
-		spans = append(spans,
-			sweet.Span{Text: "正在运行 "},
-			sweet.Span{Text: main[len("正在运行 "):], Style: "32"},
-		)
-	case strings.HasPrefix(main, "子代理 "):
-		spans = append(spans, sweet.Span{Text: main, Style: "32"})
-	case isShimmerLabel(main):
+	if main != "" {
 		spans = append(spans, t.shimmerSpans(main, t.clockNow())...)
-	default:
-		spans = append(spans, sweet.Span{Text: main})
 	}
 	if rest != "" {
 		spans = append(spans, sweet.Span{Text: " · " + rest, Style: "2"})

@@ -11,8 +11,7 @@ import (
 
 const shimmerPeriod = 1600 * time.Millisecond
 
-// 80ms keeps the sweep smooth without redrawing while Sweet is idle or a tool
-// is running.
+// 80ms keeps the sweep smooth without redrawing while Sweet is idle.
 const shimmerFrameInterval = 80 * time.Millisecond
 
 // A blue-slate sweep stays readable on both light and dark terminals.
@@ -20,10 +19,6 @@ var (
 	shimmerBase = [3]float64{122, 132, 148}
 	shimmerPeak = [3]float64{0, 122, 255}
 )
-
-func isShimmerLabel(label string) bool {
-	return label == "思考中" || label == "生成中"
-}
 
 func shimmerLabel(status string) string {
 	main := status
@@ -33,11 +28,11 @@ func shimmerLabel(status string) string {
 	return main
 }
 
+// shimmerActive reports whether the footer has a status label to animate.
+// Every non-empty label at that position shimmers, including overrides such
+// as 正在中止 or 已复制, so no status is left static beside the others.
 func (t *tui) shimmerActive() bool {
-	if !t.busy || t.statusOverride != "" {
-		return false
-	}
-	return isShimmerLabel(shimmerLabel(t.status()))
+	return shimmerLabel(t.status()) != ""
 }
 
 func shimmerPhase(at time.Time) float64 {
