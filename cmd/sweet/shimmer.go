@@ -24,9 +24,9 @@ var (
 )
 
 // shimmerAccentShare is how far the resting label sits from neutral gray
-// toward the theme accent: enough to carry the theme's hue without painting
-// the whole label at full accent strength.
-const shimmerAccentShare = 0.55
+// toward the theme accent: enough to carry the theme's hue while keeping the
+// resting label muted so the moving accent peak stays clearly visible.
+const shimmerAccentShare = 0.18
 
 func shimmerLabel(status string) string {
 	main := status

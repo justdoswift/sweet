@@ -188,6 +188,25 @@ func TestShimmerFollowsGexiThemeAccent(t *testing.T) {
 	}
 }
 
+// TestShimmerAccentStaysVisibleOnBlueThemes guards the resting color from
+// becoming saturated blue itself: a blue accent must still sweep from a muted
+// slate-gray label to a bright accent highlight.
+func TestShimmerAccentStaysVisibleOnBlueThemes(t *testing.T) {
+	for _, hex := range []string{"#007aff", "#2563eb"} {
+		base, peak := shimmerPalette(themeColors{accent: truecolorSGR(hex)})
+		baseRange := max(base[0], max(base[1], base[2])) - min(base[0], min(base[1], base[2]))
+		peakRange := max(peak[0], max(peak[1], peak[2])) - min(peak[0], min(peak[1], peak[2]))
+		if baseRange > peakRange*0.35 {
+			t.Errorf("%s base = %v is too saturated; peak = %v", hex, base, peak)
+		}
+		for i := range base {
+			if base[i] < 90 || base[i] > 165 {
+				t.Errorf("%s base[%d] = %.1f, want a mid gray visible on light and dark backgrounds", hex, i, base[i])
+			}
+		}
+	}
+}
+
 // TestShimmerWithoutThemeKeepsFallback checks standalone Sweet, and a
 // malformed accent, still have a visible slate-to-blue sweep.
 func TestShimmerWithoutThemeKeepsFallback(t *testing.T) {
