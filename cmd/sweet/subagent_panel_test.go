@@ -139,19 +139,19 @@ func TestSubagentListScrollsAndFitsWidths(t *testing.T) {
 	}
 	rows := boxRows(ui.frame())
 	text := allRows(rows, ui.height)
-	if !strings.Contains(text, "1-5 / 8") || !strings.Contains(text, "worker-01") || strings.Contains(text, "worker-06") {
+	if !strings.Contains(text, "1-4 / 8") || !strings.Contains(text, "worker-01") || strings.Contains(text, "worker-05") {
 		t.Fatalf("first list window wrong:\n%s", text)
 	}
 	ui.onKey(keyEvent{kind: keyPgDn})
 	rows = boxRows(ui.frame())
 	text = allRows(rows, ui.height)
-	if !strings.Contains(text, "2-6 / 8") || strings.Contains(text, "worker-01") || !strings.Contains(text, "worker-06") {
+	if !strings.Contains(text, "2-5 / 8") || strings.Contains(text, "worker-01") || !strings.Contains(text, "worker-05") {
 		t.Fatalf("first paged list wrong:\n%s", text)
 	}
 	ui.onKey(keyEvent{kind: keyPgDn})
 	rows = boxRows(ui.frame())
 	text = allRows(rows, ui.height)
-	if !strings.Contains(text, "4-8 / 8") || !strings.Contains(text, "worker-08") || strings.Contains(text, "worker-03") {
+	if !strings.Contains(text, "5-8 / 8") || !strings.Contains(text, "worker-08") || strings.Contains(text, "worker-04") {
 		t.Fatalf("second paged list wrong:\n%s", text)
 	}
 	ui.onKey(keyEvent{kind: keyHome})

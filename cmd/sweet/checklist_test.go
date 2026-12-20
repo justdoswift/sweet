@@ -95,8 +95,11 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 			t.Errorf("checklist popup missing %q:\n%s", want, popup)
 		}
 	}
-	if tui.checklistTop < 1 || tui.checklistBottom != badgeRow-1 {
-		t.Fatalf("popup bounds = %d..%d, want above badge row %d", tui.checklistTop, tui.checklistBottom, badgeRow)
+	if tui.checklistTop < 1 || tui.checklistBottom != badgeRow-1-contentGapY {
+		t.Fatalf("popup bounds = %d..%d, want a %d-row gap above badge row %d", tui.checklistTop, tui.checklistBottom, contentGapY, badgeRow)
+	}
+	if gap := strings.TrimSpace(lineText(tui.screen[badgeRow-1])); gap != "" {
+		t.Fatalf("row above composer = %q, want the uniform blank gap", gap)
 	}
 	for i, line := range tui.checklistLines(80, 20) {
 		if w := line.Width(); w != 80 {
@@ -188,33 +191,33 @@ func TestChecklistPopupScrollsLongList(t *testing.T) {
 	}
 	rows := boxRows(tui.frame())
 	text := allRows(rows, tui.height)
-	if !strings.Contains(text, "1-7 / 共 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 08") {
+	if !strings.Contains(text, "1-6 / 共 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 07") {
 		t.Fatalf("first popup window wrong:\n%s", text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 1 || !strings.Contains(text, "2-8 / 共 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 08") {
+	if tui.checklistScroll != 1 || !strings.Contains(text, "2-7 / 共 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 07") {
 		t.Fatalf("scroll down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyPgDn})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 3 || !strings.Contains(text, "4-10 / 共 10") || strings.Contains(text, "Item 03") || !strings.Contains(text, "Item 10") {
+	if tui.checklistScroll != 4 || !strings.Contains(text, "5-10 / 共 10") || strings.Contains(text, "Item 04") || !strings.Contains(text, "Item 10") {
 		t.Fatalf("page down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})
-	if tui.checklistScroll != 3 {
+	if tui.checklistScroll != 4 {
 		t.Fatalf("scroll went past the end: %d", tui.checklistScroll)
 	}
 	// Wheel up moves toward the top of the list.
 	tui.onMouse(keyEvent{kind: keyMouse, button: 64})
-	if tui.checklistScroll != 2 {
-		t.Fatalf("wheel up scroll = %d, want 2", tui.checklistScroll)
+	if tui.checklistScroll != 3 {
+		t.Fatalf("wheel up scroll = %d, want 3", tui.checklistScroll)
 	}
 	tui.onKey(keyEvent{kind: keyUp})
-	if tui.checklistScroll != 1 {
-		t.Fatalf("arrow up scroll = %d, want 1", tui.checklistScroll)
+	if tui.checklistScroll != 2 {
+		t.Fatalf("arrow up scroll = %d, want 2", tui.checklistScroll)
 	}
 }
 

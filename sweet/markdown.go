@@ -213,6 +213,11 @@ func wrapRunes(rs []styledRune, prefix, cont []Span, width int) []Line {
 	return lines
 }
 
+// blockGap is the blank rows between one Markdown block and the next. List
+// items stay tight; paragraphs, headings, lists, code, quotes and tables all
+// separate from their neighbours by this same gap.
+const blockGap = 1
+
 type mdBuilder struct {
 	src   []byte
 	width int
@@ -220,7 +225,10 @@ type mdBuilder struct {
 }
 
 func (b *mdBuilder) blank() {
-	if len(b.lines) > 0 && len(b.lines[len(b.lines)-1]) > 0 {
+	if len(b.lines) == 0 || len(b.lines[len(b.lines)-1]) == 0 {
+		return
+	}
+	for i := 0; i < blockGap; i++ {
 		b.lines = append(b.lines, Line{})
 	}
 }
@@ -241,8 +249,10 @@ func (b *mdBuilder) block(n ast.Node) {
 		b.add(inlineSpans(t, b.src, "1"), nil, nil)
 		b.blank()
 	case *ast.Paragraph:
+		b.blank()
 		b.add(inlineSpans(t, b.src, ""), nil, nil)
 	case *ast.TextBlock:
+		b.blank()
 		b.add(inlineSpans(t, b.src, ""), nil, nil)
 	case *ast.FencedCodeBlock:
 		b.blank()
@@ -310,6 +320,7 @@ func (b *mdBuilder) block(n ast.Node) {
 		b.lines = append(b.lines, Line{{Text: strings.Repeat("─", n), Style: "2"}})
 		b.blank()
 	case *ast.HTMLBlock:
+		b.blank()
 		lines := t.Lines()
 		for i := 0; i < lines.Len(); i++ {
 			seg := lines.At(i)

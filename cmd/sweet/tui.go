@@ -2596,7 +2596,7 @@ func (t *tui) buildFrame() *frameOutput {
 	attachTop := inputTop - len(attachments)
 	queueTop := attachTop - len(queuedLines)
 	boxTop := queueTop - 1
-	contentBottom := boxTop - 1
+	contentBottom := boxTop - 1 - contentGapY
 	panel := t.pickerLines(contentW)
 	if t.statsOpen {
 		panel = t.statsLines(contentW)
@@ -2622,7 +2622,7 @@ func (t *tui) buildFrame() *frameOutput {
 		if panelTop < transTop {
 			panelTop = transTop
 		}
-		transBottom = panelTop - 1
+		transBottom = panelTop - 1 - contentGapY
 	}
 	if transBottom < transTop {
 		transBottom = transTop
@@ -2652,12 +2652,15 @@ func (t *tui) buildFrame() *frameOutput {
 		}
 		if it.kind == itemAssistant {
 			if it.conclusion && hadProcess {
-				rendered = append([]sweet.Line{conclusionDivider(contentW), {}}, rendered...)
+				before := make([]sweet.Line, 0, contentGapY+1)
+				before = append(before, conclusionDivider(contentW))
+				before = append(before, contentGapLines()...)
+				rendered = append(before, rendered...)
 			}
 			hadProcess = true
 		}
 		if len(lines) > 0 {
-			lines = append(lines, sweet.Line{})
+			lines = append(lines, contentGapLines()...)
 		}
 		if it.kind == itemToolGroup {
 			toolLines = append(toolLines, len(lines))
@@ -2880,7 +2883,17 @@ func clipLine(line sweet.Line, width int) sweet.Line {
 const (
 	contentMaxWidth = 116
 	contentPadX     = 2
+	// contentGapY is the number of blank rows between neighbouring blocks in
+	// the main column: transcript items, the panel above the composer, and
+	// the composer itself all share this one gap.
+	contentGapY = 1
 )
+
+// contentGapLines returns the blank rows that separate two main-column
+// blocks.
+func contentGapLines() []sweet.Line {
+	return make([]sweet.Line, contentGapY)
+}
 
 // contentGeometry places the terminal UI in a centered reading column on wide
 // terminals and leaves a two-cell margin on narrow ones.
