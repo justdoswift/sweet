@@ -101,6 +101,7 @@ const (
 	keyPgDn
 	keyCtrlC
 	keyCtrlD
+	keyCtrlA
 	keyCtrlU
 	keyCtrlL
 	keyCtrlO
@@ -114,9 +115,10 @@ const (
 )
 
 type keyEvent struct {
-	kind keyKind
-	r    rune
-	text string // bracketed paste payload
+	kind  keyKind
+	r     rune
+	shift bool   // Shift held for arrow/Home/End selection
+	text  string // bracketed paste payload
 
 	// mouse events: 1-based cell and SGR button number
 	x, y    int
@@ -265,6 +267,17 @@ type tui struct {
 	selStart  cellPos
 	selEnd    cellPos
 	screen    []sweet.Line // rows from the last frame, kept for copying
+
+	// Composer input selection. Anchor is fixed while cursor moves; the
+	// normalized range [min,max) is highlighted and deleted as one block.
+	inputSelecting bool
+	inputSelAnchor int
+	inputDragging  bool
+	inputHitTop    int
+	inputHitBottom int
+	inputHitLeft   int
+	inputHitWidth  int
+	inputWinStart  int
 
 	// Incremental output state: the raw themed rows last sent to the terminal.
 	renderReady     bool
@@ -610,7 +623,7 @@ func readKeys(f *os.File, out chan<- keyEvent) {
 					continue
 				}
 				if k, ok := escapeKey(seq); ok {
-					out <- keyEvent{kind: k}
+					out <- keyEvent{kind: k, shift: escapeShift(seq)}
 				}
 				continue
 			}
@@ -641,6 +654,8 @@ func readKeys(f *os.File, out chan<- keyEvent) {
 					out <- keyEvent{kind: keyCtrlC}
 				case 0x04:
 					out <- keyEvent{kind: keyCtrlD}
+				case 0x01:
+					out <- keyEvent{kind: keyCtrlA}
 				case 0x15:
 					out <- keyEvent{kind: keyCtrlU}
 				case 0x0c:
@@ -722,6 +737,8 @@ func enhancedControlKey(code, modifier int) (keyKind, bool) {
 		return keyCtrlC, true
 	case 'd', 'D':
 		return keyCtrlD, true
+	case 'a', 'A':
+		return keyCtrlA, true
 	case 'u', 'U':
 		return keyCtrlU, true
 	case 'l', 'L':
@@ -738,6 +755,24 @@ func enhancedControlKey(code, modifier int) (keyKind, bool) {
 		return keyNewline, true
 	}
 	return 0, false
+}
+
+// escapeShift reports whether a CSI key sequence carries the Shift bit
+// (xterm modifier = 1 + bitmask). It is used for arrow/Home/End ranges.
+func escapeShift(seq string) bool {
+	body := seq
+	if strings.HasSuffix(body, "~") || strings.HasSuffix(body, "u") {
+		body = body[:len(body)-1]
+	} else if body != "" {
+		body = body[:len(body)-1]
+	}
+	parts := strings.Split(body, ";")
+	if len(parts) < 2 {
+		return false
+	}
+	field := strings.SplitN(parts[len(parts)-1], ":", 2)[0]
+	m, err := strconv.Atoi(field)
+	return err == nil && m >= 1 && (m-1)&1 != 0
 }
 
 func escapeKey(seq string) (keyKind, bool) {
@@ -869,6 +904,7 @@ func (t *tui) onKey(k keyEvent) {
 	}
 	switch k.kind {
 	case keyRune:
+		t.deleteInputSelection()
 		t.input = append(t.input, 0)
 		copy(t.input[t.cursor+1:], t.input[t.cursor:])
 		t.input[t.cursor] = k.r
@@ -879,7 +915,9 @@ func (t *tui) onKey(k keyEvent) {
 	case keyNewline:
 		t.insertText("\n")
 	case keyBackspace:
-		if t.cursor > 0 {
+		if t.deleteInputSelection() {
+			t.slashInputChanged()
+		} else if t.cursor > 0 {
 			t.input = append(t.input[:t.cursor-1], t.input[t.cursor:]...)
 			t.cursor--
 		} else if len(t.images) > 0 {
@@ -887,23 +925,20 @@ func (t *tui) onKey(k keyEvent) {
 		}
 		t.slashInputChanged()
 	case keyDelete:
-		if t.cursor < len(t.input) {
+		if !t.deleteInputSelection() && t.cursor < len(t.input) {
 			t.input = append(t.input[:t.cursor], t.input[t.cursor+1:]...)
 		}
 		t.slashInputChanged()
 	case keyLeft:
-		if t.cursor > 0 {
-			t.cursor--
-		}
+		t.moveInputCursor(-1, k.shift)
 	case keyRight:
-		if t.cursor < len(t.input) {
-			t.cursor++
-		}
+		t.moveInputCursor(1, k.shift)
 	case keyHome:
-		t.cursor = 0
+		t.jumpInputCursor(0, k.shift)
 	case keyEnd:
-		t.cursor = len(t.input)
+		t.jumpInputCursor(len(t.input), k.shift)
 	case keyUp:
+		t.clearInputSelection()
 		if len(t.history) > 0 {
 			if t.histIdx > 0 {
 				t.histIdx--
@@ -912,6 +947,7 @@ func (t *tui) onKey(k keyEvent) {
 			t.cursor = len(t.input)
 		}
 	case keyDown:
+		t.clearInputSelection()
 		if t.histIdx < len(t.history)-1 {
 			t.histIdx++
 			t.input = []rune(t.history[t.histIdx])
@@ -927,7 +963,11 @@ func (t *tui) onKey(k keyEvent) {
 			t.scroll = 0
 		}
 	case keyEsc:
-		t.withdrawQueuedPrompt()
+		if t.inputSelecting {
+			t.clearInputSelection()
+		} else {
+			t.withdrawQueuedPrompt()
+		}
 	case keyCtrlC:
 		if t.busy || t.compacting {
 			t.abort()
@@ -935,14 +975,25 @@ func (t *tui) onKey(k keyEvent) {
 			t.quit = true
 		}
 	case keyCtrlD:
-		if len(t.input) == 0 {
+		if t.deleteInputSelection() {
+			t.slashInputChanged()
+		} else if len(t.input) == 0 {
 			t.quit = true
 		} else if t.cursor < len(t.input) {
 			t.input = append(t.input[:t.cursor], t.input[t.cursor+1:]...)
 		}
+	case keyCtrlA:
+		if len(t.input) > 0 {
+			t.inputSelecting = true
+			t.inputSelAnchor = 0
+			t.cursor = len(t.input)
+		}
 	case keyCtrlU:
-		t.input = append([]rune(nil), t.input[t.cursor:]...)
-		t.cursor = 0
+		if !t.deleteInputSelection() {
+			t.input = append([]rune(nil), t.input[t.cursor:]...)
+			t.cursor = 0
+		}
+		t.clearInputSelection()
 		t.images = nil
 		t.slashInputChanged()
 	case keyCtrlL:
@@ -996,11 +1047,181 @@ func (t *tui) insertText(s string) {
 	if len(rs) == 0 {
 		return
 	}
+	t.deleteInputSelection()
 	t.input = append(t.input, make([]rune, len(rs))...)
 	copy(t.input[t.cursor+len(rs):], t.input[t.cursor:])
 	copy(t.input[t.cursor:], rs)
 	t.cursor += len(rs)
 	t.slashInputChanged()
+}
+
+func (t *tui) inputSelection() (start, end int, ok bool) {
+	if !t.inputSelecting {
+		return 0, 0, false
+	}
+	a, b := t.inputSelAnchor, t.cursor
+	if a > b {
+		a, b = b, a
+	}
+	if a < 0 {
+		a = 0
+	}
+	if b > len(t.input) {
+		b = len(t.input)
+	}
+	if a >= b {
+		return 0, 0, false
+	}
+	return a, b, true
+}
+
+func (t *tui) clearInputSelection() {
+	t.inputSelecting = false
+	t.inputSelAnchor = 0
+}
+
+func (t *tui) deleteInputSelection() bool {
+	s, e, ok := t.inputSelection()
+	if !ok {
+		return false
+	}
+	t.input = append(t.input[:s], t.input[e:]...)
+	t.cursor = s
+	t.clearInputSelection()
+	return true
+}
+
+func (t *tui) moveInputCursor(delta int, extend bool) {
+	if !extend {
+		if s, e, ok := t.inputSelection(); ok {
+			if delta < 0 {
+				t.cursor = s
+			} else {
+				t.cursor = e
+			}
+			t.clearInputSelection()
+			return
+		}
+	}
+	next := t.cursor + delta
+	if next < 0 {
+		next = 0
+	}
+	if next > len(t.input) {
+		next = len(t.input)
+	}
+	t.jumpInputCursor(next, extend)
+}
+
+func (t *tui) jumpInputCursor(pos int, extend bool) {
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(t.input) {
+		pos = len(t.input)
+	}
+	if !extend {
+		t.cursor = pos
+		t.clearInputSelection()
+		return
+	}
+	if !t.inputSelecting {
+		t.inputSelAnchor = t.cursor
+	}
+	t.cursor = pos
+	t.inputSelecting = t.cursor != t.inputSelAnchor
+}
+
+// inputLineRanges mirrors wrapInput's wrapping and records each displayed
+// line's absolute rune range, so mouse drags can map cells to input offsets.
+func inputLineRanges(rs []rune, innerW int) [][2]int {
+	if len(rs) == 0 {
+		return [][2]int{{0, 0}}
+	}
+	if innerW < 1 {
+		innerW = 1
+	}
+	var out [][2]int
+	start, curW, lineLen := 0, 0, 0
+	for i, r := range rs {
+		if r == '\n' {
+			out = append(out, [2]int{start, i})
+			start, curW, lineLen = i+1, 0, 0
+			continue
+		}
+		rw := sweet.RuneWidth(r)
+		if rw < 0 {
+			rw = 0
+		}
+		if curW+rw > innerW && lineLen > 0 {
+			out = append(out, [2]int{start, i})
+			start, curW, lineLen = i, 0, 0
+		}
+		curW += rw
+		lineLen++
+	}
+	return append(out, [2]int{start, len(rs)})
+}
+
+func (t *tui) inputIndexAt(x, y int) (int, bool) {
+	if y < t.inputHitTop || y > t.inputHitBottom || t.inputHitWidth < 1 {
+		return 0, false
+	}
+	ranges := inputLineRanges(t.input, t.inputHitWidth)
+	row := t.inputWinStart + y - t.inputHitTop
+	if row < 0 || row >= len(ranges) {
+		return 0, false
+	}
+	start, end := ranges[row][0], ranges[row][1]
+	col := x - t.inputHitLeft
+	if col < 0 {
+		col = 0
+	}
+	idx, used := start, 0
+	for idx < end {
+		rw := sweet.RuneWidth(t.input[idx])
+		if rw < 0 {
+			rw = 0
+		}
+		if col < used+rw {
+			if col-used > rw/2 {
+				idx++
+			}
+			return idx, true
+		}
+		used += rw
+		idx++
+	}
+	return end, true
+}
+
+func inputLineSpans(line []rune, lineStart, selStart, selEnd int, hasSel bool) sweet.Line {
+	var out sweet.Line
+	var b strings.Builder
+	style := ""
+	started := false
+	flush := func() {
+		if b.Len() > 0 {
+			out = append(out, sweet.Span{Text: b.String(), Style: style})
+			b.Reset()
+		}
+	}
+	for i, r := range line {
+		st := ""
+		if hasSel && lineStart+i >= selStart && lineStart+i < selEnd {
+			st = "7"
+		}
+		if started && st != style {
+			flush()
+		}
+		style, started = st, true
+		b.WriteRune(r)
+	}
+	flush()
+	if len(out) == 0 {
+		return sweet.Line{{Text: ""}}
+	}
+	return out
 }
 
 // attachImage stores one pasted image as base64 for Pi's prompt command.
@@ -1320,6 +1541,31 @@ func (t *tui) onMouse(k keyEvent) {
 		t.clampChecklistScroll()
 		return
 	}
+	if k.release && t.inputDragging {
+		t.inputDragging = false
+		return
+	}
+	if !k.release && k.button == 0 {
+		if pos, ok := t.inputIndexAt(k.x, k.y); ok {
+			t.clearSelection()
+			t.clearCopiedNotice()
+			t.clearInputSelection()
+			t.inputDragging = true
+			t.cursor = pos
+			return
+		}
+	}
+	if k.button&32 != 0 && k.button&3 == 0 && t.inputDragging {
+		if pos, ok := t.inputIndexAt(k.x, k.y); ok {
+			if !t.inputSelecting {
+				t.inputSelAnchor = t.cursor
+				t.inputSelecting = true
+			}
+			t.cursor = pos
+			t.inputSelecting = t.cursor != t.inputSelAnchor
+		}
+		return
+	}
 	if k.release {
 		t.finishSelection()
 		return
@@ -1567,6 +1813,8 @@ func (t *tui) submit() {
 	}
 	images := append([]sweet.Image(nil), t.images...)
 	t.images = nil
+	t.clearInputSelection()
+	t.inputDragging = false
 	t.input, t.cursor, t.scroll = nil, 0, 0
 	if t.shouldQueuePrompt() {
 		t.enqueuePrompt(text, images, shown)
@@ -2611,7 +2859,8 @@ func (t *tui) buildFrame() *frameOutput {
 	if inputW < 1 {
 		inputW = 1
 	}
-	inputLines, _, cursorRowInInput, cursorColInInput := inputWindow(t.input, inputW, t.cursor, 3)
+	inputLines, inputWinStart, cursorRowInInput, cursorColInInput := inputWindow(t.input, inputW, t.cursor, 3)
+	t.inputWinStart = inputWinStart
 	attachments := t.attachmentLabels(inputW)
 	queuedLines := t.queuedPromptLines(innerW)
 	inputBottom := h - 1
@@ -2839,8 +3088,16 @@ func (t *tui) buildFrame() *frameOutput {
 		spans := sweet.Line{{Text: label, Style: "2"}}
 		put(attachTop+i, boxRow(spans))
 	}
+	t.inputHitTop, t.inputHitBottom = inputTop, inputTop+len(inputLines)-1
+	t.inputHitLeft, t.inputHitWidth = left+3, inputW
+	selStart, selEnd, hasSel := t.inputSelection()
+	ranges := inputLineRanges(t.input, inputW)
 	for i, line := range inputLines {
-		spans := sweet.Line{{Text: string(line)}}
+		lineStart := 0
+		if inputWinStart+i < len(ranges) {
+			lineStart = ranges[inputWinStart+i][0]
+		}
+		spans := inputLineSpans(line, lineStart, selStart, selEnd, hasSel)
 		put(inputTop+i, boxRow(spans))
 	}
 	if t.selActive {
