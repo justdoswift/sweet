@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,6 +145,57 @@ func TestShimmerChangesFrameWithoutChangingVisibleText(t *testing.T) {
 	}
 	if !strings.Contains(first, "38;2;") || !strings.Contains(second, "38;2;") {
 		t.Fatal("shimmer frame is missing truecolor spans")
+	}
+}
+
+// TestShimmerFollowsGexiThemeAccent checks the highlight peak is the exact
+// accent Gexi sent, and the resting colour stays in that accent's hue rather
+// than the old fixed blue pair.
+func TestShimmerFollowsGexiThemeAccent(t *testing.T) {
+	tc := themeColors{accent: truecolorSGR("#4fe3c1")}
+	base, peak := shimmerPalette(tc)
+	wantPeak := [3]float64{79, 227, 193}
+	if peak != wantPeak {
+		t.Fatalf("shimmer peak = %v, want theme accent %v", peak, wantPeak)
+	}
+	for i := range base {
+		want := 128 + (wantPeak[i]-128)*shimmerAccentShare
+		if math.Abs(base[i]-want) > 1e-9 {
+			t.Errorf("base[%d] = %v, want %v", i, base[i], want)
+		}
+	}
+	if base == shimmerFallbackBase {
+		t.Fatal("themed shimmer kept the fixed blue-slate base")
+	}
+
+	// At phase 0.2 on a three-rune label the sweep centre sits exactly on
+	// the first rune, so its ramp reaches full accent strength.
+	view := &tui{theme: tc}
+	at := time.UnixMilli(320) // 320 / 1600 = 0.2
+	spans := view.shimmerSpans("生成中", at)
+	if len(spans) != 3 || spans[0].Style != "38;2;79;227;193" {
+		t.Fatalf("themed shimmer spans = %+v, want first rune at accent %s", spans, tc.accent)
+	}
+	for _, sp := range spans {
+		if !strings.HasPrefix(sp.Style, "38;2;") {
+			t.Errorf("themed shimmer span %+v is not truecolor", sp)
+		}
+	}
+
+	other := &tui{theme: themeColors{accent: truecolorSGR("#d59090")}}
+	if got := other.shimmerSpans("生成中", at)[0].Style; got != "38;2;213;144;144" {
+		t.Fatalf("changed theme shimmer = %q, want new accent 213;144;144", got)
+	}
+}
+
+// TestShimmerWithoutThemeKeepsFallback checks standalone Sweet, and a
+// malformed accent, still have a visible slate-to-blue sweep.
+func TestShimmerWithoutThemeKeepsFallback(t *testing.T) {
+	for _, tc := range []themeColors{{}, {accent: "36"}, {accent: "38;2;bad;0;0"}} {
+		base, peak := shimmerPalette(tc)
+		if base != shimmerFallbackBase || peak != shimmerFallbackPeak {
+			t.Errorf("fallback palette for %+v = %v/%v, want %v/%v", tc, base, peak, shimmerFallbackBase, shimmerFallbackPeak)
+		}
 	}
 }
 
