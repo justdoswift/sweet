@@ -483,6 +483,13 @@ func (t *tui) resetSessionView() {
 	t.checklist = nil
 	t.checklistOpen = false
 	t.checklistScroll = 0
+	t.subagentOpen = false
+	t.subagentDetail = false
+	t.subagentSelected = 0
+	t.subagentScroll = 0
+	t.subagentDetailScroll = 0
+	t.subagentHits = nil
+	t.subagentHitRel = nil
 	t.toolStarts = map[string]time.Time{}
 	t.nestedStarts = map[string]nestedToolStart{}
 	t.thinkStarted = time.Time{}

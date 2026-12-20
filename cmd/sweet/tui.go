@@ -280,6 +280,21 @@ type tui struct {
 	checklistTop     int
 	checklistBottom  int
 
+	// Subagent list/detail panel opened from the composer's subagent status.
+	subagentOpen          bool
+	subagentDetail        bool
+	subagentSelected      int
+	subagentScroll        int
+	subagentVisible       int
+	subagentDetailScroll  int
+	subagentDetailTotal   int
+	subagentDetailVisible int
+	subagentHitRel        map[int]int
+	subagentHits          map[int]int
+	subagentTop           int
+	subagentBottom        int
+	subagentStatusHit     struct{ row, x1, x2 int }
+
 	pickerModelRows  map[int]int
 	pickerEffortRow  int
 	pickerEffortHits []effortHit
@@ -783,6 +798,10 @@ func (t *tui) onKey(k keyEvent) {
 		t.clearSelection()
 		t.clearCopiedNotice()
 	}
+	if t.subagentOpen && k.kind != keyMouse {
+		t.onSubagentKey(k)
+		return
+	}
 	if t.picker.open && k.kind != keyMouse {
 		t.onPickerKey(k)
 		return
@@ -1220,6 +1239,9 @@ func (t *tui) chooseModel() {
 // painted screen. Releasing a drag copies the selected text immediately, as
 // Amp does; a plain click still toggles tools or opens the model picker.
 func (t *tui) onMouse(k keyEvent) {
+	if t.onSubagentMouse(k) {
+		return
+	}
 	if t.picker.open {
 		if k.release {
 			return
@@ -1335,6 +1357,10 @@ func (t *tui) clickAt(p cellPos) {
 			}
 			return
 		}
+	}
+	if t.subagentStatusHit.row == p.y && p.x >= t.subagentStatusHit.x1 && p.x <= t.subagentStatusHit.x2 {
+		t.openSubagentPanel()
+		return
 	}
 	if t.modelHit.row == p.y && p.x >= t.modelHit.x1 && p.x <= t.modelHit.x2 {
 		t.openPicker()
@@ -2334,10 +2360,16 @@ func (t *tui) status() string {
 	status := "思考中"
 	if tools {
 		status = t.runningToolStatus()
-		if n, first := t.runningSubagents(); n == 1 && first != "" {
-			status = "子代理 " + first
-		} else if n > 1 {
-			status = fmt.Sprintf("子代理 %d 个", n)
+		if n, first := t.runningSubagents(); n > 0 {
+			if n == 1 {
+				if first == "" {
+					status = "子代理"
+				} else {
+					status = "子代理 " + first
+				}
+			} else {
+				status = fmt.Sprintf("子代理 %d 个", n)
+			}
 		}
 	} else if t.streaming {
 		status = "生成中"
@@ -2564,6 +2596,9 @@ func (t *tui) frame() string {
 	if t.checklistOpen {
 		panel = t.checklistLines(contentW, contentBottom)
 	}
+	if t.subagentOpen {
+		panel = t.subagentLines(contentW, contentBottom)
+	}
 	showingSlash := false
 	if len(panel) == 0 && t.slashVisible() {
 		panel = t.slashLines(contentW)
@@ -2660,6 +2695,7 @@ func (t *tui) frame() string {
 
 	t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = 0, 0, 0
 	t.checklistHit.row, t.checklistHit.x1, t.checklistHit.x2 = 0, 0, 0
+	t.subagentStatusHit.row, t.subagentStatusHit.x1, t.subagentStatusHit.x2 = 0, 0, 0
 
 	t.pickerModelRows = map[int]int{}
 	t.pickerEffortRow = 0
@@ -2668,6 +2704,8 @@ func (t *tui) frame() string {
 	t.checklistTop, t.checklistBottom = 0, 0
 	t.slashHits = map[int]int{}
 	t.slashTop, t.slashBottom = 0, 0
+	t.subagentHits = map[int]int{}
+	t.subagentTop, t.subagentBottom = 0, 0
 	if panelH > 0 {
 		t.pickerTop, t.pickerBottom = panelTop, panelTop+panelH-1
 		if t.checklistOpen {
@@ -2677,6 +2715,12 @@ func (t *tui) frame() string {
 			t.slashTop, t.slashBottom = panelTop, panelTop+panelH-1
 			for rel, idx := range t.slashHitRel {
 				t.slashHits[panelTop+rel] = idx
+			}
+		}
+		if t.subagentOpen {
+			t.subagentTop, t.subagentBottom = panelTop, panelTop+panelH-1
+			for rel, idx := range t.subagentHitRel {
+				t.subagentHits[panelTop+rel] = idx
 			}
 		}
 		for rel, idx := range t.picker.hitModels {
@@ -2725,7 +2769,7 @@ func (t *tui) frame() string {
 		line = append(line, sweet.Span{Text: " "}, sweet.Span{Text: "│", Style: "2"})
 		return line
 	}
-	topLine, modelStart, modelW, badgeStart, badgeW := t.composerTopLine(contentW)
+	topLine, modelStart, modelW, badgeStart, badgeW, statusStart, statusW := t.composerTopLine(contentW)
 	put(boxTop, topLine)
 	if modelStart >= 0 && modelW > 0 {
 		t.modelHit.row = boxTop
@@ -2736,6 +2780,11 @@ func (t *tui) frame() string {
 		t.checklistHit.row = boxTop
 		t.checklistHit.x1 = left + badgeStart + 1
 		t.checklistHit.x2 = t.checklistHit.x1 + badgeW - 1
+	}
+	if statusStart >= 0 && statusW > 0 && strings.HasPrefix(t.status(), "子代理") {
+		t.subagentStatusHit.row = boxTop
+		t.subagentStatusHit.x1 = left + statusStart + 1
+		t.subagentStatusHit.x2 = t.subagentStatusHit.x1 + statusW - 1
 	}
 	put(h, t.composerBottomLine(contentW))
 	for i, line := range queuedLines {
@@ -2958,7 +3007,7 @@ func (t *tui) footerStatusSpans(status string) []sweet.Span {
 // remaining rule. When a task checklist exists its progress badge sits
 // centered in the border. It returns the column offsets and widths of the
 // model and badge inside the content line so clicks can reach them.
-func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW, badgeStart, badgeW int) {
+func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW, badgeStart, badgeW, statusStart, statusW int) {
 	status := t.status()
 	var left []sweet.Span
 	if status != "" {
@@ -2981,6 +3030,9 @@ func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW
 			} else {
 				left = clipLine(sweet.Line(left), maxStatus)
 			}
+		}
+		if w := spansWidth(left); w > 0 {
+			statusStart, statusW = 3, w
 		}
 		// The right side keeps the model, " ─╮" and at least one dash
 		// before the badge's trailing space.
@@ -3012,19 +3064,22 @@ func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW
 			modelStart = spansWidth(line)
 			line = append(line, sweet.Span{Text: model})
 			line = append(line, sweet.Span{Text: " ─", Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
-			return clipLine(line, contentW), modelStart, rw, badgeStart, badgeLabelW
+			return clipLine(line, contentW), modelStart, rw, badgeStart, badgeLabelW, statusStart, statusW
 		}
 		if fill := rightW - 1; fill > 0 {
 			line = append(line, sweet.Span{Text: strings.Repeat("─", fill), Style: "2"})
 		}
 		line = append(line, sweet.Span{Text: "╮", Style: "2"})
-		return clipLine(line, contentW), -1, 0, badgeStart, badgeLabelW
+		return clipLine(line, contentW), -1, 0, badgeStart, badgeLabelW, statusStart, statusW
 	}
 
 	leftW := spansWidth(left)
 	if leftW > 0 && leftW > contentW-6 {
 		left = clipLine(sweet.Line(left), max(contentW-6, 1))
 		leftW = spansWidth(left)
+	}
+	if leftW > 0 {
+		statusStart, statusW = 3, leftW
 	}
 	leftCost := 0
 	if leftW > 0 {
@@ -3055,14 +3110,14 @@ func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW
 		modelStart := spansWidth(line)
 		line = append(line, sweet.Span{Text: model})
 		line = append(line, sweet.Span{Text: " ─", Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
-		return clipLine(line, contentW), modelStart, rw, -1, 0
+		return clipLine(line, contentW), modelStart, rw, -1, 0, statusStart, statusW
 	}
 	fill := contentW - 2 - leftCost
 	if fill < 1 {
 		fill = 1
 	}
 	line = append(line, sweet.Span{Text: strings.Repeat("─", fill), Style: "2"}, sweet.Span{Text: "╮", Style: "2"})
-	return clipLine(line, contentW), -1, 0, -1, 0
+	return clipLine(line, contentW), -1, 0, -1, 0, statusStart, statusW
 }
 
 const locationMaxWidth = 20
