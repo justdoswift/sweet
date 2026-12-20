@@ -165,7 +165,12 @@ export function collapseCarriageReturns(text: string): string {
 		.join("\n");
 }
 
-const countLines = (text: string) => (text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0));
+function countLines(text: string): number {
+	if (text === "") return 0;
+	let n = 0;
+	for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) n++;
+	return n + (text.endsWith("\n") ? 0 : 1);
+}
 
 /**
  * Cut `text` to about `limit` chars, keeping 1/3 head and 2/3 tail on line boundaries, with a marker
@@ -302,11 +307,13 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	try {
 		const { code, sig } = await done;
 		const size = statSync(outputFile).size;
-		const buffer = Buffer.alloc(size);
+		// Unsafe avoids zero-filling a buffer immediately overwritten by the
+		// read; the explicit filled prefix keeps short reads from exposing tail.
+		const buffer = Buffer.allocUnsafe(size);
+		let offset = 0;
 		const readFd = openSync(outputFile, "r");
 		try {
 			// only what was written up to now: background jobs may keep appending
-			let offset = 0;
 			while (offset < size) {
 				const n = readSync(readFd, buffer, offset, size - offset, offset);
 				if (n <= 0) break;
@@ -321,7 +328,7 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 			timedOut,
 			aborted,
 			seconds: (Date.now() - started) / 1000,
-			output: buffer.toString("utf8"),
+			output: buffer.subarray(0, offset).toString("utf8"),
 			outputFile,
 		};
 	} finally {

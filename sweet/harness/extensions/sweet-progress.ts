@@ -35,6 +35,15 @@ const STOPPING_GUIDANCE = [
 	"- If a time limit is given, reserve the final 20% for writing the required output and summarizing. If you are blocked or close to the limit, deliver the best current result and state plainly what is missing.",
 ].join("\n");
 
+// Batching guidance keeps independent read-only checks in one model-tool
+// round trip instead of one tiny codemode call per reply. Behavior still has
+// to be validated with a real model; correctness comes before round trips.
+const BATCHING_GUIDANCE = [
+	"## Batching independent checks",
+	"",
+	"- Combine independent read-only checks (multiple file reads, searches, status checks or independent commands) into one codemode script instead of one tiny tool call per model reply. Keep dependent steps in the same awaited script so the next reply sees all results together; never hide failures or skip verification to save a round trip.",
+].join("\n");
+
 const PROGRESS_REMINDER =
 	"Progress check: you just received tool results. Start your reply with 1-2 concise sentences in the user's language saying what you ran or checked, what you found or concluded, and what is next (or where you are blocked). Then continue with any tool calls or your final answer.";
 
@@ -80,7 +89,7 @@ export default function (pi: any) {
 			sentThresholds.clear();
 			const sections = event?.systemPromptOptions?.sections;
 			if (!sections) return;
-			sections.sweet_progress = PROGRESS_GUIDANCE + "\n\n" + STOPPING_GUIDANCE;
+			sections.sweet_progress = PROGRESS_GUIDANCE + "\n\n" + STOPPING_GUIDANCE + "\n\n" + BATCHING_GUIDANCE;
 			if (budget > 0) sections.sweet_time_budget = timeBudgetGuidance(budget);
 		});
 	} catch {

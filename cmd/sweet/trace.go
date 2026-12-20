@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -29,6 +30,7 @@ type traceToolStart struct {
 type sessionTrace struct {
 	mu      sync.Mutex
 	f       *os.File
+	w       *bufio.Writer
 	dir     string
 	name    string
 	path    string
@@ -37,6 +39,9 @@ type sessionTrace struct {
 	t0      time.Time
 	seq     int
 	closed  bool
+	// skippedStreamUpdates counts message_update snapshots omitted from the
+	// default compact trace; SWEET_TRACE_STREAM=full keeps them.
+	skippedStreamUpdates int
 
 	toolStarts     map[string]traceToolStart
 	nestedFailures map[string]string // parent tool call id -> first failing nested tool
@@ -107,7 +112,7 @@ func newSessionTrace(mode string) *sessionTrace {
 		return nil
 	}
 	tr := &sessionTrace{
-		f: f, dir: dir, name: name, path: path, mode: mode, version: sweet.Version, t0: now,
+		f: f, w: bufio.NewWriterSize(f, 64*1024), dir: dir, name: name, path: path, mode: mode, version: sweet.Version, t0: now,
 		toolStarts: map[string]traceToolStart{}, nestedFailures: map[string]string{}, opStats: map[string]*traceOpStat{},
 		taskStartMs: -1, requestStartMs: -1, turnStartMs: -1,
 	}
@@ -145,7 +150,7 @@ func (tr *sessionTrace) write(v any) {
 	if tr.closed {
 		return
 	}
-	_, _ = tr.f.Write(append(data, '\n'))
+	_, _ = tr.w.Write(append(data, '\n'))
 }
 
 func (tr *sessionTrace) elapsedMs() int64 {
@@ -190,10 +195,73 @@ func (tr *sessionTrace) note(kind string, fields map[string]any) {
 	tr.write(rec)
 }
 
-// event records one Pi RPC event verbatim. Raw is the original JSONL line, so
-// fields this front end does not understand still land in the log.
+// compactTraceEvent drops duplicate message content from events whose full
+// payload is already kept in message_end or in the tool events: turn_end
+// repeats the assistant message and toolResults, agent_end repeats the whole
+// conversation, and message_start repeats the opening content. Metadata and
+// omitted counts stay so a compact trace still explains what happened.
+func compactTraceEvent(eventType string, raw json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return raw
+	}
+	changed := false
+	if eventType == "agent_end" {
+		if v, ok := obj["messages"]; ok {
+			var msgs []json.RawMessage
+			if json.Unmarshal(v, &msgs) == nil {
+				obj["messages_omitted"] = json.RawMessage(fmt.Sprintf("%d", len(msgs)))
+				delete(obj, "messages")
+				changed = true
+			}
+		}
+	} else if eventType == "message_start" || eventType == "turn_end" {
+		if msgRaw, ok := obj["message"]; ok {
+			var msg map[string]json.RawMessage
+			if json.Unmarshal(msgRaw, &msg) == nil {
+				if c, ok := msg["content"]; ok {
+					msg["content_omitted_bytes"] = json.RawMessage(fmt.Sprintf("%d", len(c)))
+					delete(msg, "content")
+					if b, err := json.Marshal(msg); err == nil {
+						obj["message"] = b
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	if eventType == "turn_end" {
+		if v, ok := obj["toolResults"]; ok {
+			var results []json.RawMessage
+			if json.Unmarshal(v, &results) == nil {
+				obj["tool_results_omitted"] = json.RawMessage(fmt.Sprintf("%d", len(results)))
+				delete(obj, "toolResults")
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// event records one Pi RPC event verbatim in full mode; the default compact
+// mode omits message_update stream deltas and duplicate message payloads while
+// keeping the final message_end, tool events, metadata and omitted counts.
 func (tr *sessionTrace) event(ev sweet.Record) {
 	if tr == nil {
+		return
+	}
+	full := os.Getenv("SWEET_TRACE_STREAM") == "full"
+	if ev.Type == "message_update" && !full {
+		tr.mu.Lock()
+		tr.skippedStreamUpdates++
+		tr.mu.Unlock()
 		return
 	}
 	tr.mu.Lock()
@@ -207,6 +275,9 @@ func (tr *sessionTrace) event(ev sweet.Record) {
 			return
 		}
 		raw = data
+	}
+	if !full {
+		raw = compactTraceEvent(ev.Type, raw)
 	}
 	tr.write(map[string]any{
 		"type":  "event",
@@ -388,8 +459,9 @@ func (tr *sessionTrace) close() {
 	toolCalls, toolTimeMs := tr.toolCalls, tr.toolTimeMs
 	setupCalls, setupTimeMs := tr.setupCalls, tr.setupTimeMs
 	taskCalls, taskFailures, taskTimeMs := tr.taskCalls, tr.taskFailures, tr.taskTimeMs
+	skippedStreamUpdates := tr.skippedStreamUpdates
 	tr.mu.Unlock()
-	tr.note("trace_end", map[string]any{
+	end := map[string]any{
 		"elapsed_ms":    tr.elapsedMs(),
 		"tool_calls":    toolCalls,
 		"tool_time_ms":  toolTimeMs,
@@ -398,7 +470,11 @@ func (tr *sessionTrace) close() {
 		"task_calls":    taskCalls,
 		"task_failures": taskFailures,
 		"task_time_ms":  taskTimeMs,
-	})
+	}
+	if skippedStreamUpdates > 0 {
+		end["stream_updates_skipped"] = skippedStreamUpdates
+	}
+	tr.note("trace_end", end)
 	tr.writeSummary()
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -406,5 +482,6 @@ func (tr *sessionTrace) close() {
 		return
 	}
 	tr.closed = true
+	_ = tr.w.Flush()
 	_ = tr.f.Close()
 }
