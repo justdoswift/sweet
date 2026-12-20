@@ -504,27 +504,110 @@ function lineSimilarity(a: string, b: string): number {
 	return total === 0 ? 0 : (2 * overlap) / total;
 }
 
-// nearestEditHint gives the model a concrete place to re-read after an exact
-// match fails. It never applies an edit on its own: guessing a replacement
-// would risk changing the wrong line.
-function nearestEditHint(cwd: string, filePath: string, oldText: string): string {
-	try {
-		const full = resolve(cwd, String(filePath ?? ""));
-		const wanted = String(oldText ?? "").split(/\r?\n/).find((line) => line.trim() !== "");
-		if (!wanted) return "";
-		const lines = readFileSync(full, "utf8").split(/\r?\n/);
-		let best = -1, bestScore = 0;
-		for (let i = 0; i < lines.length; i++) {
-			const score = lineSimilarity(lines[i], wanted);
-			if (score > bestScore) { best = i; bestScore = score; }
+// normalizeFuzzyText mirrors Pi edit matching normalization, so hints point
+// at the same occurrences Pi considered.
+function normalizeFuzzyText(text: string): string {
+	return text
+		.normalize("NFKC")
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.join("\n")
+		.replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+		.replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+		.replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g, "-")
+		.replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ");
+}
+
+type EditOccurrence = { index: number; line: number };
+
+function findEditOccurrences(content: string, oldText: string): EditOccurrence[] {
+	const normalized = content.replace(/\r\n?/g, "\n");
+	const wanted = oldText.replace(/\r\n?/g, "\n");
+	if (!wanted) return [];
+	const scan = (hay: string, needle: string): EditOccurrence[] => {
+		const found: EditOccurrence[] = [];
+		let at = 0;
+		while (at <= hay.length) {
+			const index = hay.indexOf(needle, at);
+			if (index < 0) break;
+			found.push({ index, line: hay.slice(0, index).split("\n").length });
+			at = index + Math.max(1, needle.length);
 		}
-		if (best < 0 || bestScore < 0.2) return "";
-		const from = Math.max(0, best - 2), to = Math.min(lines.length, best + 3);
-		const snippet = lines.slice(from, to).map((line, i) => `${String(from + i + 1).padStart(4)} | ${line}`).join("\n");
-		return `\nNearest line ${best + 1} (match ${Math.round(bestScore * 100)}%, content or whitespace differs):\n${snippet}\nRe-read the file before retrying; oldText must match exactly once.`;
+		return found;
+	};
+	const exact = scan(normalized, wanted);
+	if (exact.length > 0) return exact;
+	return scan(normalizeFuzzyText(normalized), normalizeFuzzyText(wanted));
+}
+
+function formatLineSnippet(lines: string[], first: number, last: number, maxLines = 7): string {
+	const from = Math.max(1, first);
+	const to = Math.min(lines.length, Math.max(from, last), from + maxLines - 1);
+	const out: string[] = [];
+	for (let lineNo = from; lineNo <= to; lineNo++) {
+		let text = lines[lineNo - 1] ?? "";
+		if (text.length > 220) text = text.slice(0, 217) + "...";
+		out.push(String(lineNo).padStart(4) + " | " + text);
+	}
+	return out.join("\n");
+}
+
+// editFailureHint turns a match failure into a compact, actionable hint:
+// which edits[i] failed, the nearest real lines, or every duplicate location.
+// It only runs on the error path and never changes the file or the edit.
+function editFailureHint(cwd: string, filePath: unknown, edits: any[], message: string): string {
+	const relevant = /Could not find|Found \d+ occurrences|overlap in|No changes made|must not be empty/.test(message);
+	if (!relevant || edits.length === 0) return "";
+	let text: string;
+	try {
+		text = readFileSync(resolve(cwd, String(filePath ?? "")), "utf8");
 	} catch {
 		return "";
 	}
+	const lines = text.replace(/\r\n?/g, "\n").split("\n");
+	const noWrite = "No changes from this edit call were written; earlier tool calls remain.";
+	const editText = (index: number) => (index >= 0 && index < edits.length && typeof edits[index]?.oldText === "string" ? edits[index].oldText : "");
+
+	let match = message.match(/Could not find edits\[(\d+)\]/);
+	if (match || message.includes("Could not find the exact text")) {
+		const index = match ? Number(match[1]) : 0;
+		const oldText = editText(index).replace(/\r\n?/g, "\n");
+		const wanted = oldText.split("\n").find((line) => line.trim() !== "") ?? "";
+		if (!wanted) return `\n[edit hint] edits[${index}] was not found. Provide a non-empty exact oldText. ${noWrite}`;
+		const scored: { line: number; score: number }[] = [];
+		for (let i = 0; i < lines.length; i++) {
+			const score = lineSimilarity(lines[i], wanted);
+			if (score >= 0.2) scored.push({ line: i, score });
+		}
+		if (scored.length === 0) {
+			return `\n[edit hint] edits[${index}] was not found in ${String(filePath ?? "")}. Re-read the intended lines; oldText must match the current file exactly. ${noWrite}`;
+		}
+		scored.sort((a, b) => b.score - a.score);
+		const bestScore = scored[0].score;
+		const candidates = scored.filter((item) => item.score >= bestScore - 0.08).slice(0, 3).sort((a, b) => a.line - b.line);
+		const oldLines = Math.max(1, oldText.split("\n").length);
+		const blocks = candidates.map((item) => {
+			const first = Math.max(1, item.line);
+			const last = item.line + 1 + Math.min(Math.max(1, oldLines), 4);
+			return `  line ${item.line + 1} (${Math.round(item.score * 100)}% line match):\n${formatLineSnippet(lines, first, last, 6)}`;
+		}).join("\n");
+		return `\n[edit hint] edits[${index}] was not found in ${String(filePath ?? "")}. Closest actual lines (line numbers in the current file):\n${blocks}\nRe-read these lines and copy an exact oldText with enough surrounding context. ${noWrite}`;
+	}
+
+	match = message.match(/Found (\d+) occurrences of edits\[(\d+)\]/);
+	const singleDup = message.match(/Found (\d+) occurrences of the text/);
+	if (match || singleDup) {
+		const count = Number((match || singleDup)![1]);
+		const index = match ? Number(match[2]) : 0;
+		const oldText = editText(index);
+		const found = findEditOccurrences(text, oldText);
+		const lineList = found.slice(0, 6).map((item) => "line " + item.line).join(", ");
+		const extra = found.length > 6 ? `, and ${found.length - 6} more` : found.length === 0 ? "locations unavailable" : "";
+		const blocks = found.slice(0, 3).map((item) => `--- line ${item.line} ---\n${formatLineSnippet(lines, item.line - 1, item.line + 1, 3)}`).join("\n");
+		return `\n[edit hint] edits[${index}] matches ${count} places${lineList ? " (" + lineList + extra + ")" : ""}. Add 2-3 surrounding lines that differ around the intended match to make oldText unique.` + (blocks ? `\n${blocks}` : "") + `\n${noWrite}`;
+	}
+
+	return "";
 }
 
 function editTool(cwd: string) {
@@ -548,11 +631,9 @@ function editTool(cwd: string) {
 				result = await base.execute(id, params, abort, onUpdate, ctx);
 			} catch (err: any) {
 				const message = String(err?.message ?? err);
-				if (message.includes("Could not find the exact text")) {
-					const oldText = params?.edits?.find((e: any) => typeof e?.oldText === "string")?.oldText ?? "";
-					const hint = nearestEditHint(cwd, params?.path, oldText);
-					if (hint) throw new Error(message + hint);
-				}
+				const edits = Array.isArray(params?.edits) ? params.edits : [];
+				const hint = editFailureHint(ctx?.cwd || cwd, params?.path, edits, message);
+				if (hint) throw new Error(message + hint);
 				throw err;
 			}
 			const diff: string = result.details?.diff ?? "";

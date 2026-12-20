@@ -41,7 +41,7 @@ text(msg);
 	}
 	second, _ := json.Marshal(reqs[1])
 	body := string(second)
-	for _, want := range []string{"Nearest line 2", "const answer = 42;", "Re-read the file"} {
+	for _, want := range []string{"[edit hint] edits[0] was not found", "line 2 (", "const answer = 42;", "No changes from this edit call were written"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("edit mismatch hint missing %q: %s", want, body[:min(len(body), 2500)])
 		}
