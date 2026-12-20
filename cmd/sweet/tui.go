@@ -266,6 +266,14 @@ type tui struct {
 	selEnd    cellPos
 	screen    []sweet.Line // rows from the last frame, kept for copying
 
+	// Incremental output state: the raw themed rows last sent to the terminal.
+	renderReady     bool
+	renderRows      []string
+	renderW         int
+	renderH         int
+	renderCursorRow int
+	renderCursorCol int
+
 	toolRows map[int]bool // screen rows that hold a tool group's summary
 	modelHit struct{ row, x1, x2 int }
 	picker   modelPicker
@@ -2555,19 +2563,19 @@ func summaryDetailSpans(s string) []sweet.Span {
 }
 
 func (t *tui) draw() {
-	if frame := t.frame(); frame != "" {
-		fmt.Print(frame)
+	if out := t.renderNext(); out != "" {
+		fmt.Print(out)
 	}
 }
 
-func (t *tui) frame() string {
+func (t *tui) buildFrame() *frameOutput {
 	w, h := t.width, t.height
 	if w <= 0 || h <= 0 {
 		t.size()
 		w, h = t.width, t.height
 	}
 	if w < 24 || h < 6 {
-		return ""
+		return nil
 	}
 	left, contentW := contentGeometry(w)
 	// The composer is one framed field: a border on each side, one cell of
@@ -2817,17 +2825,6 @@ func (t *tui) frame() string {
 		}
 	}
 	t.screen = screen
-	var buf strings.Builder
-	// Hide the cursor and use synchronized output for the whole frame: rapid
-	// wheel redraws then show no wandering cursor or half-painted screen.
-	buf.WriteString("\x1b[?25l\x1b[?2026h")
-	for row := 1; row <= h; row++ {
-		buf.WriteString("\x1b[" + strconv.Itoa(row) + ";1H\x1b[0m\x1b[K")
-		if line := screen[row]; len(line) > 0 {
-			buf.WriteString(themeANSI(clipLine(line, w), t.theme))
-			buf.WriteString("\x1b[0m")
-		}
-	}
 	curRow, curCol := cursorRowInInput, cursorColInInput
 	cursorRow := inputTop + curRow
 	cursorCol := left + 3 + curCol
@@ -2843,8 +2840,7 @@ func (t *tui) frame() string {
 	if cursorCol > w {
 		cursorCol = w
 	}
-	buf.WriteString("\x1b[" + strconv.Itoa(cursorRow) + ";" + strconv.Itoa(cursorCol) + "H\x1b[?25h\x1b[?2026l")
-	return buf.String()
+	return &frameOutput{width: w, height: h, screen: screen, cursorRow: cursorRow, cursorCol: cursorCol}
 }
 
 // clipLine keeps a rendered row inside the terminal width. A row that wraps
