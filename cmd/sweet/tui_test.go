@@ -212,22 +212,22 @@ func TestStatusShowsStreamingWhileAnswerStreams(t *testing.T) {
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
 	now = base.Add(3 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "Hello"}})
-	if got := tui.status(); got != "生成中 · 3s" {
+	if got := tui.status(); got != "生成中 · 3秒" {
 		t.Fatalf("status while streaming = %q, want 生成中 · 3s", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "hm"}})
-	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 4s") {
+	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 4秒") {
 		t.Errorf("status while thinking = %q", got)
 	}
 	now = base.Add(5 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: json.RawMessage(`{"command":"ls"}`)})
-	if got := tui.status(); got != "正在运行 bash · 5s" {
+	if got := tui.status(); got != "正在运行 bash · 5秒" {
 		t.Errorf("status while running tool = %q", got)
 	}
 	now = base.Add(6 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 6s") {
+	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 6秒") {
 		t.Errorf("status after tool = %q", got)
 	}
 }
@@ -716,7 +716,7 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if tui.thinkingTokens <= 0 {
 		t.Fatalf("live thinking token estimate = %d", tui.thinkingTokens)
 	}
-	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 0s · ") || !strings.HasSuffix(got, " 词元") {
+	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 0秒 · ") || !strings.HasSuffix(got, " 词元") {
 		t.Fatalf("input status while thinking = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "答案"}})
@@ -735,7 +735,7 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if got := tui.items[0].text; got != "最终答案" {
 		t.Errorf("answer text = %q", got)
 	}
-	if got := tui.status(); got != "思考中 · 0s · 1,234 词元" {
+	if got := tui.status(); got != "思考中 · 0秒 · 1,234 词元" {
 		t.Errorf("input status = %q, want 思考中 · 0s · 1,234 词元", got)
 	}
 	if tui.streamIdx != -1 || tui.thinkIdx != -1 {
@@ -747,20 +747,20 @@ func TestThinkingStatusShowsElapsedTime(t *testing.T) {
 	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
 	now := base
 	tui := &tui{width: 80, busy: true, thinkStarted: base, now: func() time.Time { return now }}
-	if got := tui.status(); got != "思考中 · 0s" {
+	if got := tui.status(); got != "思考中 · 0秒" {
 		t.Fatalf("status at start = %q", got)
 	}
 	tui.height = 20
 	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
-	if !strings.Contains(topBorder, "思考中 · 0s") {
+	if !strings.Contains(topBorder, "思考中 · 0秒") {
 		t.Errorf("composer top border = %q, want 思考中 timer", topBorder)
 	}
 	now = base.Add(3 * time.Second)
-	if got := tui.status(); got != "思考中 · 3s" {
+	if got := tui.status(); got != "思考中 · 3秒" {
 		t.Errorf("status after 3s = %q", got)
 	}
 	now = base.Add(65 * time.Second)
-	if got := tui.status(); got != "思考中 · 1m05s" {
+	if got := tui.status(); got != "思考中 · 1分05秒" {
 		t.Errorf("status after 65s = %q", got)
 	}
 }
@@ -770,16 +770,16 @@ func TestResponseTimerRunsThroughTools(t *testing.T) {
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "正在运行 bash · 0s" {
+	if got := tui.status(); got != "正在运行 bash · 0秒" {
 		t.Fatalf("status during tool = %q", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); got != "思考中 · 4s" {
+	if got := tui.status(); got != "思考中 · 4秒" {
 		t.Errorf("status after tool = %q, want total response timer to continue", got)
 	}
 	now = base.Add(6 * time.Second)
-	if got := tui.status(); got != "思考中 · 6s" {
+	if got := tui.status(); got != "思考中 · 6秒" {
 		t.Errorf("status 6s after start = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
@@ -793,22 +793,22 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "正在运行 bash · 0s" {
+	if got := tui.status(); got != "正在运行 bash · 0秒" {
 		t.Fatalf("status during bash = %q", got)
 	}
 	now = base.Add(2 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c1"})
-	if got := tui.status(); got != "思考中 · 2s" {
+	if got := tui.status(); got != "思考中 · 2秒" {
 		t.Errorf("status after bash = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "codemode", ToolCallID: "c2", Args: []byte(`{"code":"..."}`)})
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c2/1", ParentToolCallID: "c2", Args: []byte(`{"command":"python3 -m pip install foo"}`)})
-	if got := tui.status(); got != "正在运行 bash（环境准备） · 2s" {
+	if got := tui.status(); got != "正在运行 bash（环境准备） · 2秒" {
 		t.Fatalf("status during setup = %q", got)
 	}
 	tui.height = 20
 	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
-	if !strings.Contains(topBorder, "正在运行 bash（环境准备） · 2s") {
+	if !strings.Contains(topBorder, "正在运行 bash（环境准备） · 2秒") {
 		t.Errorf("composer top border = %q, want setup phase and elapsed time", topBorder)
 	} else if w := sweet.DisplayWidth(topBorder); w > 80 {
 		t.Errorf("composer top border width = %d, want <= 80: %q", w, topBorder)
@@ -827,7 +827,7 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 			summary = it.text
 		}
 	}
-	if !strings.Contains(summary, "环境准备 3.0s") {
+	if !strings.Contains(summary, "环境准备 3.0秒") {
 		t.Errorf("turn summary missing setup time: %q", summary)
 	}
 	tui.statsOpen = true
@@ -835,7 +835,7 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 	for _, l := range tui.statsLines(80) {
 		panel.WriteString(lineText(l) + "\n")
 	}
-	for _, want := range []string{"环境准备", "3.0s · 1 次调用"} {
+	for _, want := range []string{"环境准备", "3.0秒 · 1 次调用"} {
 		if !strings.Contains(panel.String(), want) {
 			t.Errorf("stats panel missing %q in:\n%s", want, panel.String())
 		}
@@ -1008,7 +1008,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 			summary = it.text
 		}
 	}
-	if want := "本轮用时：模型 11.0s · 工具 3.0s · 首字延迟 1.5s · 输出速度 12.5/秒"; summary != want {
+	if want := "本轮用时：模型 11.0秒 · 工具 3.0秒 · 首字延迟 1.5秒 · 输出速度 12.5/秒"; summary != want {
 		t.Errorf("turn summary = %q, want %q", summary, want)
 	}
 	tui.statsOpen = true
@@ -1020,7 +1020,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	for _, l := range panel {
 		all += lineText(l) + "\n"
 	}
-	for _, want := range []string{"会话统计", "1 轮 · 2 步", "模型耗时", "11.0s", "工具耗时", "3.0s", "首字延迟", "1.5s", "输出速度", "12.5/秒"} {
+	for _, want := range []string{"会话统计", "1 轮 · 2 步", "模型耗时", "11.0秒", "工具耗时", "3.0秒", "首字延迟", "1.5秒", "输出速度", "12.5/秒"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("stats panel missing %q in:\n%s", want, all)
 		}

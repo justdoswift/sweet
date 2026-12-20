@@ -198,7 +198,7 @@ func (t *tui) compactionStatusSpans() (sweet.Line, bool) {
 		return sweet.Line{
 			{Text: "✻ 正在压缩", Style: "36"},
 			{Text: " · ", Style: "2"},
-			{Text: fmt.Sprintf("%ds", int(elapsed/time.Second)), Style: "2"},
+			{Text: fmt.Sprintf("%d秒", int(elapsed/time.Second)), Style: "2"},
 		}, true
 	}
 	if t.compactionErr != "" {

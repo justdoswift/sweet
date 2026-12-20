@@ -137,8 +137,8 @@ func TestCompactionShowsLoadingAndQueuesInput(t *testing.T) {
 	}
 	now = now.Add(5 * time.Second)
 	bottom = boxRows(tui.frame())[tui.height]
-	if !strings.Contains(bottom, "✻ 正在压缩 · 5s") {
-		t.Fatalf("compacting bottom after 5s = %q, want elapsed time", bottom)
+	if !strings.Contains(bottom, "✻ 正在压缩 · 5秒") {
+		t.Fatalf("compacting bottom after 5秒 = %q, want elapsed time", bottom)
 	}
 
 	tui.input = []rune("follow up")

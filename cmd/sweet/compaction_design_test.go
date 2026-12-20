@@ -44,7 +44,7 @@ func TestCompactionStatusUsesQuietChineseHierarchy(t *testing.T) {
 	}
 	if progress[0].Text != "✻ 正在压缩" || progress[0].Style != "36" ||
 		progress[1].Text != " · " || progress[1].Style != "2" ||
-		progress[2].Text != "25s" || progress[2].Style != "2" {
+		progress[2].Text != "25秒" || progress[2].Style != "2" {
 		t.Errorf("compaction progress spans = %+v", progress)
 	}
 

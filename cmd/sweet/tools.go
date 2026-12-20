@@ -1187,10 +1187,10 @@ func formatElapsedMs(ms int64) string {
 		ms = 0
 	}
 	if ms < 60_000 {
-		return fmt.Sprintf("%.1fs", float64(ms)/1000)
+		return fmt.Sprintf("%.1f秒", float64(ms)/1000)
 	}
 	total := int((ms + 500) / 1000)
-	return fmt.Sprintf("%dm%02ds", total/60, total%60)
+	return fmt.Sprintf("%d分%02d秒", total/60, total%60)
 }
 
 func firstLine(s string) string {

@@ -27,9 +27,12 @@ export default function (pi: any) {
 	}
 	if (typeof pi?.registerMcpServer !== "function") return;
 	try {
+		// cua-driver 0.79+ serves a new packed apps/computer surface by default;
+		// Sweet's direct tool exposure and system guidance still name the legacy
+		// surface, so ask the MCP server for it explicitly.
 		pi.registerMcpServer("cua_driver", {
 			command: "cua-driver",
-			args: ["mcp"],
+			args: ["mcp", "--legacy-mcp"],
 			description:
 				"Control the macOS desktop with Cua Driver: list windows, read the accessibility tree and screenshots, click, type, press keys, scroll, drag, and run scripted steps.",
 			exposure: "codemode",

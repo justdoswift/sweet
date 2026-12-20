@@ -2116,10 +2116,10 @@ func formatStatDuration(d time.Duration) string {
 		d = 0
 	}
 	if d < time.Minute {
-		return fmt.Sprintf("%.1fs", d.Seconds())
+		return fmt.Sprintf("%.1f秒", d.Seconds())
 	}
 	total := int((d + 500*time.Millisecond) / time.Second)
-	return fmt.Sprintf("%dm%02ds", total/60, total%60)
+	return fmt.Sprintf("%d分%02d秒", total/60, total%60)
 }
 
 func decodeSpeed(s sessionStats) string {
@@ -2390,9 +2390,9 @@ func (t *tui) status() string {
 		}
 		secs := int(d / time.Second)
 		if secs < 60 {
-			status += fmt.Sprintf(" · %ds", secs)
+			status += fmt.Sprintf(" · %d秒", secs)
 		} else {
-			status += fmt.Sprintf(" · %dm%02ds", secs/60, secs%60)
+			status += fmt.Sprintf(" · %d分%02d秒", secs/60, secs%60)
 		}
 	}
 	if showThinkingTokens && t.thinkingTokens > 0 {

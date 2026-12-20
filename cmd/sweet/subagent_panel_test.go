@@ -56,7 +56,7 @@ func TestSubagentStatusClickOpensListThenDetail(t *testing.T) {
 
 	rows = boxRows(ui.frame())
 	list := allRows(rows, h)
-	for _, want := range []string{"子代理", "2 个", "sweet-worker", "运行中", "3 个工具", "2.4K 词元", "5.2s", "分析并发死锁", "sweet-oracle", "已完成", "5 个工具", "12.3s", "核对测试失败原因", "Enter 详情", "Esc 关闭"} {
+	for _, want := range []string{"子代理", "2 个", "sweet-worker", "运行中", "3 个工具", "2.4K 词元", "5.2秒", "分析并发死锁", "sweet-oracle", "已完成", "5 个工具", "12.3秒", "核对测试失败原因", "Enter 详情", "Esc 关闭"} {
 		if !strings.Contains(list, want) {
 			t.Errorf("subagent list missing %q:\n%s", want, list)
 		}
@@ -81,7 +81,7 @@ func TestSubagentStatusClickOpensListThenDetail(t *testing.T) {
 	for _, want := range []string{
 		"子代理 / sweet-oracle", "2/2", "状态", "已完成", "任务", "核对测试失败原因并给出修复建议",
 		"模型", "magpie/openkodo/deepseek-v4.1-flash-1214:high", "思考强度", "高",
-		"指标", "工具 5 个", "2.4K 词元", "耗时 12.3s", "用量", "输入 500", "输出 900", "缓存 1,000", "2 轮",
+		"指标", "工具 5 个", "2.4K 词元", "耗时 12.3秒", "用量", "输入 500", "输出 900", "缓存 1,000", "2 轮",
 		"最近工具", "read · grep", "已定位失败原因并补上回归测试。", "Esc 返回",
 	} {
 		if !strings.Contains(detail, want) {
@@ -108,7 +108,7 @@ func TestSubagentDetailShowsLiveProgressAndError(t *testing.T) {
 
 	rows := boxRows(ui.frame())
 	detail := allRows(rows, ui.height)
-	for _, want := range []string{"子代理 / sweet-worker", "运行中", "最近输出", "正在检查互斥锁顺序", "最高", "5.2s"} {
+	for _, want := range []string{"子代理 / sweet-worker", "运行中", "最近输出", "正在检查互斥锁顺序", "最高", "5.2秒"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("live detail missing %q:\n%s", want, detail)
 		}
@@ -118,7 +118,7 @@ func TestSubagentDetailShowsLiveProgressAndError(t *testing.T) {
 	ui.onEvent(sweet.Record{Type: "tool_execution_update", ToolCallID: "call-1", ToolName: "subagent", PartialResult: json.RawMessage(update)})
 	rows = boxRows(ui.frame())
 	detail = allRows(rows, ui.height)
-	for _, want := range []string{"失败", "工具 4 个", "3.2K 词元", "9.0s", "错误", "读取工作区失败", "read · grep · bash"} {
+	for _, want := range []string{"失败", "工具 4 个", "3.2K 词元", "9.0秒", "错误", "读取工作区失败", "read · grep · bash"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("updated detail missing %q:\n%s", want, detail)
 		}

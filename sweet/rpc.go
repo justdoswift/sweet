@@ -21,7 +21,7 @@ import (
 // Version is sweet's own version, independent of both Gexi and the Pi it
 // runs on. Sweet releases bump this and update themselves from the sweet
 // repository's release feed.
-const Version = "0.0.36"
+const Version = "0.0.37"
 
 // Config describes how to start the Pi process behind a Client.
 type Config struct {

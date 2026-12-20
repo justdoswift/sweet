@@ -28,7 +28,7 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 			t.Fatalf("shimmer span %d = %+v, want per-rune truecolor", i, spans[i])
 		}
 	}
-	if spans[3].Style != "2" || !strings.Contains(spans[3].Text, "0s") {
+	if spans[3].Style != "2" || !strings.Contains(spans[3].Text, "0秒") {
 		t.Fatalf("elapsed span = %+v, want dim timer", spans[3])
 	}
 	first := []sweet.Span{spans[0], spans[1], spans[2]}
@@ -39,7 +39,7 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 	}
 
 	view.streaming = true
-	if view.status() != "生成中 · 0s" || !view.shimmerActive() {
+	if view.status() != "生成中 · 0秒" || !view.shimmerActive() {
 		t.Fatalf("streaming status = %q active=%v", view.status(), view.shimmerActive())
 	}
 	stream := view.footerStatusSpans(view.status())
@@ -51,7 +51,7 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 
 	view.streaming = false
 	view.items = []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true}}}}
-	if got := view.status(); got != "正在运行 bash · 0s" {
+	if got := view.status(); got != "正在运行 bash · 0秒" {
 		t.Fatalf("tool-running status = %q", got)
 	}
 	if !view.shimmerActive() {
@@ -67,7 +67,7 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 			t.Fatalf("running shimmer span %d = %+v, want per-rune truecolor", i, run[i])
 		}
 	}
-	if last := run[len(run)-1]; last.Style != "2" || !strings.Contains(last.Text, "0s") {
+	if last := run[len(run)-1]; last.Style != "2" || !strings.Contains(last.Text, "0秒") {
 		t.Fatalf("running elapsed span = %+v, want dim timer", last)
 	}
 	firstRun := append([]sweet.Span(nil), run...)
@@ -79,7 +79,7 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 
 	// A count of tools and the bare label share the same phase.
 	view.items = []item{{kind: itemToolGroup, tools: []toolCall{{name: "bash", running: true}, {name: "read", running: true}}}}
-	if got := view.status(); got != "正在运行 2 个工具 · 0s" || !view.shimmerActive() {
+	if got := view.status(); got != "正在运行 2 个工具 · 0秒" || !view.shimmerActive() {
 		t.Fatalf("multi-tool status = %q active=%v", got, view.shimmerActive())
 	}
 	if sp := view.footerStatusSpans("正在运行工具"); len(sp) == 0 || !strings.HasPrefix(sp[0].Style, "38;2;") {
@@ -90,7 +90,7 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 	// that do not exist yet: there is no allowlist to extend when one is
 	// added later.
 	for _, label := range []string{"子代理", "子代理 sweet-worker", "子代理 2 个", "正在中止", "已复制", "复制失败", "正在运行工具", "等待你的批准", "压缩上下文"} {
-		sp := view.footerStatusSpans(label + " · 3s")
+		sp := view.footerStatusSpans(label + " · 3秒")
 		runes := []rune(label)
 		if len(sp) != len(runes)+1 {
 			t.Fatalf("%q spans = %+v, want per-rune label plus elapsed", label, sp)
@@ -100,7 +100,7 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 				t.Fatalf("%q shimmer span %d = %+v, want per-rune truecolor", label, i, sp[i])
 			}
 		}
-		if last := sp[len(sp)-1]; last.Style != "2" || !strings.Contains(last.Text, "3s") {
+		if last := sp[len(sp)-1]; last.Style != "2" || !strings.Contains(last.Text, "3秒") {
 			t.Fatalf("%q elapsed span = %+v, want dim timer", label, last)
 		}
 	}

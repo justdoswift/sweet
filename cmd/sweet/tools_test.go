@@ -38,7 +38,7 @@ func TestSubagentProgressUpdatesDigest(t *testing.T) {
 		t.Errorf("summary = %q", got)
 	}
 	digest := lineText(lines[1])
-	for _, want := range []string{"sweet-oracle", "（最高）", "运行中", "3 个工具", "2.4K 词元", "5.2s"} {
+	for _, want := range []string{"sweet-oracle", "（最高）", "运行中", "3 个工具", "2.4K 词元", "5.2秒"} {
 		if !strings.Contains(digest, want) {
 			t.Errorf("digest %q missing %q", digest, want)
 		}
@@ -57,7 +57,7 @@ func TestSubagentProgressUpdatesDigest(t *testing.T) {
 		joined = append(joined, lineText(l))
 	}
 	all := strings.Join(joined, "\n")
-	for _, want := range []string{"sweet-oracle", "（最高）", "2.4K 词元", "5.2s", "→ 根因是共享 map 没有加锁。"} {
+	for _, want := range []string{"sweet-oracle", "（最高）", "2.4K 词元", "5.2秒", "→ 根因是共享 map 没有加锁。"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("expanded subagent view missing %q:\n%s", want, all)
 		}
