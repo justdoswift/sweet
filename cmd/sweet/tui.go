@@ -348,6 +348,8 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	t.draw()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	shimmer := time.NewTicker(shimmerFrameInterval)
+	defer shimmer.Stop()
 
 	for !t.quit {
 		select {
@@ -368,6 +370,10 @@ func runTUI(client *sweet.Client, fusion bool) int {
 				t.abort()
 			} else {
 				t.quit = true
+			}
+		case <-shimmer.C:
+			if !t.shimmerActive() {
+				continue
 			}
 		case <-ticker.C:
 			themeChanged := t.refreshTheme()
@@ -2533,12 +2539,12 @@ func (t *tui) frame() string {
 	}
 	left, contentW := contentGeometry(w)
 	// The composer is one framed field: a border on each side, one cell of
-	// padding, then the prompt and the wrapped input.
+	// padding, then the wrapped input.
 	innerW := contentW - 4
 	if innerW < 1 {
 		innerW = 1
 	}
-	inputW := innerW - 2
+	inputW := innerW
 	if inputW < 1 {
 		inputW = 1
 	}
@@ -2736,19 +2742,12 @@ func (t *tui) frame() string {
 		put(queueTop+i, boxRow(line))
 	}
 	for i, label := range attachments {
-		spans := sweet.Line{{Text: "  ", Style: "2"}, {Text: label, Style: "2"}}
+		spans := sweet.Line{{Text: label, Style: "2"}}
 		put(attachTop+i, boxRow(spans))
 	}
 	for i, line := range inputLines {
-		row := inputTop + i
-		var spans sweet.Line
-		if i == 0 {
-			spans = append(spans, sweet.Span{Text: "› ", Style: "1;36"})
-		} else {
-			spans = append(spans, sweet.Span{Text: "  "})
-		}
-		spans = append(spans, sweet.Span{Text: string(line)})
-		put(row, boxRow(spans))
+		spans := sweet.Line{{Text: string(line)}}
+		put(inputTop+i, boxRow(spans))
 	}
 	if t.selActive {
 		start, end := orderedSelection(t.selStart, t.selEnd)
@@ -2782,7 +2781,7 @@ func (t *tui) frame() string {
 	}
 	curRow, curCol := cursorRowInInput, cursorColInInput
 	cursorRow := inputTop + curRow
-	cursorCol := left + 5 + curCol
+	cursorCol := left + 3 + curCol
 	if cursorRow < 1 {
 		cursorRow = 1
 	}
@@ -2926,7 +2925,7 @@ func (t *tui) topbarLine(contentW int) sweet.Line {
 
 // footerStatusSpans styles the phase word quietly and the running tool with
 // the terminal theme's accent color, keeping the elapsed time dim.
-func footerStatusSpans(status string) []sweet.Span {
+func (t *tui) footerStatusSpans(status string) []sweet.Span {
 	if status == "" {
 		return nil
 	}
@@ -2943,6 +2942,8 @@ func footerStatusSpans(status string) []sweet.Span {
 		)
 	case strings.HasPrefix(main, "子代理 "):
 		spans = append(spans, sweet.Span{Text: main, Style: "32"})
+	case isShimmerLabel(main):
+		spans = append(spans, t.shimmerSpans(main, t.clockNow())...)
 	default:
 		spans = append(spans, sweet.Span{Text: main})
 	}
@@ -2961,7 +2962,7 @@ func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW
 	status := t.status()
 	var left []sweet.Span
 	if status != "" {
-		left = footerStatusSpans(status)
+		left = t.footerStatusSpans(status)
 	}
 	model := t.model
 	if t.fusion {

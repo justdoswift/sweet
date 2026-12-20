@@ -34,7 +34,7 @@ func TestCompactionStatusUsesQuietChineseHierarchy(t *testing.T) {
 	if len(header) < 4 || header[0].Style != "36" || header[1].Style != "36" || header[2].Style != "2" || header[len(header)-1].Style != "2" {
 		t.Errorf("queued header hierarchy = %+v, want accent state, dim detail/hint", header)
 	}
-	if got := lineText(lines[1]); got != "  ↳ 继续" {
+	if got := lineText(lines[1]); got != "↳ 继续" {
 		t.Errorf("queued preview = %q, want subtle arrow", got)
 	}
 

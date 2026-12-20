@@ -276,7 +276,7 @@ func (t *tui) queuedPromptLines(innerW int) []sweet.Line {
 	case t.compactionErr != "":
 		detail = "等待重试压缩"
 	}
-	prefix := sweet.Line{{Text: "  ○ ", Style: "36"}}
+	prefix := sweet.Line{{Text: "○ ", Style: "36"}}
 	prefixW := spansWidth(prefix)
 	line := append(sweet.Line{}, prefix...)
 	full := state + " · " + detail
@@ -301,12 +301,12 @@ func (t *tui) queuedPromptLines(innerW int) []sweet.Line {
 	for i := 0; i < show; i++ {
 		preview := oneLinePreview(t.queued[i].shown)
 		lines = append(lines, sweet.Line{
-			{Text: "  ↳ ", Style: "2"},
-			{Text: fitPreview(preview, innerW-4)},
+			{Text: "↳ ", Style: "2"},
+			{Text: fitPreview(preview, innerW-2)},
 		})
 	}
 	if n > show {
-		more := fmt.Sprintf("    … 另有 %d 条待发", n-show)
+		more := fmt.Sprintf("  … 另有 %d 条待发", n-show)
 		lines = append(lines, sweet.Line{{Text: fitPreview(more, innerW), Style: "2"}})
 	}
 	return lines

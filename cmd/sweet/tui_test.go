@@ -73,7 +73,7 @@ func TestFrameFitsWidthAcrossTerminalSizes(t *testing.T) {
 			}
 		}
 		inputRow := strings.Join(rows[tui.height-1], "")
-		if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "› hello") {
+		if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "│ hello") || strings.Contains(inputRow, "›") {
 			t.Errorf("width %d: input row = %q", c.w, inputRow)
 		}
 		if bottom := strings.Join(rows[tui.height], ""); !strings.Contains(bottom, "╰") || !strings.Contains(bottom, "╯") {
@@ -101,7 +101,7 @@ func TestFrameHasNoHeaderAndFramedComposer(t *testing.T) {
 		t.Errorf("composer top border = %q, want framed model", topBorder)
 	}
 	inputRow := strings.Join(rows[tui.height-1], "")
-	if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "› hello") || !strings.HasSuffix(inputRow, "│") {
+	if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "│ hello") || strings.Contains(inputRow, "›") || !strings.HasSuffix(inputRow, "│") {
 		t.Errorf("input row = %q", inputRow)
 	}
 	bottom := strings.Join(rows[tui.height], "")
@@ -315,7 +315,7 @@ func TestFrameStaysInsideTerminalWhileScrolling(t *testing.T) {
 			t.Errorf("scroll %d: composer top border missing status: %q", scroll, topBorder)
 		}
 		inputRow := strings.Join(rows[tui.height-1], "")
-		if !strings.Contains(inputRow, "│") || !strings.Contains(inputRow, "›") || !strings.Contains(inputRow, "请继续检查") {
+		if !strings.Contains(inputRow, "│") || strings.Contains(inputRow, "›") || !strings.Contains(inputRow, "│ 请继续检查") {
 			t.Errorf("scroll %d: input row missing or moved: %q", scroll, inputRow)
 		}
 		if bottom := strings.Join(rows[tui.height], ""); !strings.Contains(bottom, "╰") {
@@ -953,7 +953,7 @@ func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
 	if attach := strings.Join(rows[tui.height-2], ""); !strings.Contains(attach, "[图片 1]") || !strings.Contains(attach, "│") {
 		t.Errorf("attachment row = %q", attach)
 	}
-	if input := strings.Join(rows[tui.height-1], ""); !strings.Contains(input, "› describe this") || !strings.Contains(input, "│") {
+	if input := strings.Join(rows[tui.height-1], ""); !strings.Contains(input, "│ describe this") || strings.Contains(input, "›") || !strings.Contains(input, "│") {
 		t.Errorf("input row = %q", input)
 	}
 	if bottom := strings.Join(rows[tui.height], ""); !strings.Contains(bottom, "╰") {
