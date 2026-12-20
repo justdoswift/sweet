@@ -12,13 +12,17 @@
 const DEFAULT_CODEMODE_TIMEOUT_MS = 330_000;
 
 const CODEMODE_SYNTAX_GUIDANCE = [
-	"## Codemode script syntax",
+	"## Codemode script syntax - read before writing",
 	"",
-	"- codemode executes JavaScript. If you embed shell, Python, or Markdown text inside a JS template string, escape every literal backtick as " +
+	"- Before writing a codemode script, follow this reference. It avoids most blocked or failed scripts and saves a full model round trip.",
+	"- Scripts are JavaScript ES modules: top-level await works; top-level return is not allowed. There is no import/require and no Node.js built-ins or browser timers: do not use node:fs/promises, setTimeout or setInterval. Use only await tools.bash/read/write/edit and other tools.*; wait by awaiting the tool call.",
+	"- Variables do not persist between codemode calls. Keep dependent steps in one awaited script; use store/load for JSON values that must survive between calls.",
+	"- Use tools.write to create generated scripts and long text. For Python, shell or Markdown, assemble the content as an array of single-quoted lines joined with a newline, or write it directly with tools.write; prefer tools.bash to run it. Do not paste long other-language code into a JS template literal.",
+	"- If a JS template literal is unavoidable, escape every literal backtick as " +
 		String.fromCharCode(92) + String.fromCharCode(96) +
-		" and every template interpolation marker as " + String.fromCharCode(92) + "$" + "{...}; or avoid a template string entirely.",
-	"- For files containing Markdown backticks, prefer tools.edit or tools.write instead of embedding a Python heredoc inside bash.",
-	"- A syntax error stops the script before any tool call runs. The error reports the original script line and column; fix that line and retry.",
+		" and every template interpolation marker as " + String.fromCharCode(92) + "$" + "{...}; otherwise a backtick, dollar-brace or stray newline causes a Parse error.",
+	"- Before tools.edit, read the file and copy an exact, unique oldText block including whitespace; for a file you generated in the same task, prefer tools.write or a fresh exact read. If edit reports no exact match, re-read and retry.",
+	"- Keep scripts short. Check r.ok / r.exit_code and r.output instead of assuming success; use text(...) for the final output. A syntax error stops the whole script before any tool runs; fix the reported line and column and retry.",
 ].join("\n");
 
 function configuredTimeoutMs(): number {

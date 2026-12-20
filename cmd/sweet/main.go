@@ -72,7 +72,7 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
-	env := withFusionEnv(withoutGexiEventsEnv(os.Environ()), *fusion)
+	env := withEnv(withFusionEnv(withoutGexiEventsEnv(os.Environ()), *fusion), "SWEET_VERSION", sweet.Version)
 	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: env})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sweet:", err)
@@ -98,6 +98,10 @@ func withFusionEnv(env []string, on bool) []string {
 		out = append(out, "SWEET_FUSION=1")
 	}
 	return out
+}
+
+func withEnv(env []string, key, value string) []string {
+	return append(withoutEnv(env, key), key+"="+value)
 }
 
 func withoutEnv(env []string, key string) []string {

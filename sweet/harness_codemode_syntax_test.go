@@ -16,8 +16,10 @@ func TestCodemodeSyntaxGuardBlocksInvalidScriptWithOriginalLine(t *testing.T) {
 		t.Fatalf("requests = %d, want at least 2", len(reqs))
 	}
 	first, _ := json.Marshal(reqs[0])
-	if !strings.Contains(string(first), "Codemode script syntax") {
-		t.Errorf("stable prompt missing codemode syntax guidance: %s", string(first)[:min(len(first), 1200)])
+	for _, want := range []string{"Codemode script syntax", "top-level await works", "top-level return is not allowed", "no Node.js built-ins or browser timers", "setTimeout", "Variables do not persist", "tools.write", "Before tools.edit"} {
+		if !strings.Contains(string(first), want) {
+			t.Errorf("stable prompt missing codemode guidance %q: %s", want, string(first)[:min(len(first), 1200)])
+		}
 	}
 	second, _ := json.Marshal(reqs[1])
 	if !strings.Contains(string(second), "Codemode script syntax error at line 2") ||
