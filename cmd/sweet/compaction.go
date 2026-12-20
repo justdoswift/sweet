@@ -34,7 +34,7 @@ func (t *tui) startCompaction() {
 	t.compactionErr = ""
 	t.compactionAborted = false
 	t.compactionEventSeen = true
-	if t.statusOverride == "Aborting" {
+	if t.statusOverride == "正在中止" {
 		t.statusOverride = ""
 	}
 	// Pre-compaction usage no longer describes the live context; wait for
@@ -56,9 +56,9 @@ func (t *tui) finishCompaction(ev sweet.Record) {
 			case p.Aborted:
 				reason = "cancelled"
 			case p.WillRetry:
-				reason = "will retry"
+				reason = "将重试"
 			default:
-				reason = "unknown error"
+				reason = "未知错误"
 			}
 		}
 		t.setCompactionFailure(reason, p.Aborted)
@@ -82,19 +82,26 @@ func (t *tui) setCompactionFailure(reason string, aborted bool) {
 	t.contextKnown = false
 	t.compactionErr = reason
 	t.compactionAborted = aborted
-	if t.statusOverride == "Aborting" {
+	if t.statusOverride == "正在中止" {
 		t.statusOverride = ""
 	}
 	lower := strings.ToLower(reason)
+	detail := reason
+	switch {
+	case strings.HasPrefix(lower, "compaction failed: "):
+		detail = reason[len("compaction failed: "):]
+	case strings.HasPrefix(lower, "compaction cancelled: "):
+		detail = reason[len("compaction cancelled: "):]
+	}
 	note := reason
 	if aborted {
 		if reason == "cancelled" {
-			note = "Compaction cancelled"
-		} else if !strings.HasPrefix(lower, "compaction ") {
-			note = "Compaction cancelled: " + reason
+			note = "压缩已取消"
+		} else if !strings.HasPrefix(reason, "压缩") {
+			note = "压缩已取消：" + detail
 		}
-	} else if !strings.HasPrefix(lower, "compaction ") {
-		note = "Compaction failed: " + reason
+	} else if !strings.HasPrefix(reason, "压缩") {
+		note = "压缩失败：" + detail
 	}
 	t.items = append(t.items, item{kind: itemNote, text: note})
 	if len(t.queued) > 0 {
@@ -165,7 +172,7 @@ func (t *tui) requestAutoCompaction() {
 	t.compactionErr = ""
 	t.compactionAborted = false
 	t.compactionEventSeen = false
-	if t.statusOverride == "Aborting" {
+	if t.statusOverride == "正在中止" {
 		t.statusOverride = ""
 	}
 	t.contextTokens = 0

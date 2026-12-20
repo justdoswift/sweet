@@ -24,19 +24,19 @@ type slashCommand struct {
 }
 
 var builtinSlashCommands = []slashCommand{
-	{Name: "model", Description: "Choose a model or switch by name", ArgHint: "[provider/model]", Builtin: true},
-	{Name: "thinking", Description: "Set or cycle thinking level", ArgHint: "[level]", Builtin: true},
-	{Name: "new", Description: "Start a new session", Builtin: true},
-	{Name: "compact", Description: "Compact conversation context", ArgHint: "[instructions]", Builtin: true},
-	{Name: "autocompact", Description: "Auto-compact when context reaches a threshold", ArgHint: "[percent|off]", Builtin: true},
-	{Name: "tools", Description: "Show or hide tool call summaries", ArgHint: "[on|off]", Builtin: true},
-	{Name: "stats", Description: "Toggle session statistics", Builtin: true},
-	{Name: "copy", Description: "Copy last assistant response", Builtin: true},
-	{Name: "name", Description: "Set session display name", ArgHint: "<name>", Builtin: true},
-	{Name: "export", Description: "Export session as HTML", ArgHint: "[path]", Builtin: true},
-	{Name: "help", Description: "List available commands", Builtin: true},
-	{Name: "hotkeys", Description: "Show keyboard shortcuts", Builtin: true},
-	{Name: "quit", Description: "Quit Sweet", Builtin: true},
+	{Name: "model", Description: "选择模型或按名称切换", ArgHint: "[provider/model]", Builtin: true},
+	{Name: "thinking", Description: "设置或切换思考强度", ArgHint: "[level]", Builtin: true},
+	{Name: "new", Description: "开始新会话", Builtin: true},
+	{Name: "compact", Description: "压缩对话上下文", ArgHint: "[instructions]", Builtin: true},
+	{Name: "autocompact", Description: "上下文达到阈值时自动压缩", ArgHint: "[percent|off]", Builtin: true},
+	{Name: "tools", Description: "显示或隐藏工具调用摘要", ArgHint: "[on|off]", Builtin: true},
+	{Name: "stats", Description: "切换会话统计面板", Builtin: true},
+	{Name: "copy", Description: "复制最后一条回复", Builtin: true},
+	{Name: "name", Description: "设置会话显示名称", ArgHint: "<name>", Builtin: true},
+	{Name: "export", Description: "将会话导出为 HTML", ArgHint: "[path]", Builtin: true},
+	{Name: "help", Description: "列出可用命令", Builtin: true},
+	{Name: "hotkeys", Description: "查看键盘快捷键", Builtin: true},
+	{Name: "quit", Description: "退出 Sweet", Builtin: true},
 }
 
 func (t *tui) slashCommandList() []slashCommand {
@@ -213,7 +213,7 @@ func (t *tui) handleSlashSubmit(text string) bool {
 	}
 	if name == "" {
 		t.clearSlashInput()
-		t.addSlashNote("Type / to choose a command, or /help to list commands.")
+		t.addSlashNote("输入 / 选择命令，或输入 /help 查看命令列表。")
 		return true
 	}
 	for _, c := range builtinSlashCommands {
@@ -236,7 +236,7 @@ func (t *tui) handleSlashSubmit(text string) bool {
 		}
 	}
 	t.clearSlashInput()
-	t.addSlashNote(fmt.Sprintf("Unknown command: /%s — type / to see available commands.", name))
+	t.addSlashNote(fmt.Sprintf("未知命令：/%s — 输入 / 查看可用命令。", name))
 	return true
 }
 
@@ -253,7 +253,7 @@ func (t *tui) showSlashHelp() {
 		}
 		parts = append(parts, s)
 	}
-	t.addSlashNote("Commands: " + strings.Join(parts, " · "))
+	t.addSlashNote("命令：" + strings.Join(parts, " · "))
 }
 
 func (t *tui) runBuiltinSlash(name, args string) {
@@ -270,7 +270,7 @@ func (t *tui) runBuiltinSlash(name, args string) {
 		t.callSlash("new", map[string]any{"type": "new_session"}, 15*time.Second, "")
 	case "compact":
 		if t.compacting {
-			t.addSlashNote("Compaction already in progress")
+			t.addSlashNote("已在压缩中")
 			return
 		}
 		cmd := map[string]any{"type": "compact"}
@@ -289,17 +289,17 @@ func (t *tui) runBuiltinSlash(name, args string) {
 	case "copy":
 		if t.lastAnswer != "" {
 			if err := writeClipboard(t.lastAnswer); err != nil {
-				t.statusOverride = "Copy failed"
-				t.addSlashNote("Copy failed: " + err.Error())
+				t.statusOverride = "复制失败"
+				t.addSlashNote("复制失败：" + err.Error())
 			} else {
-				t.statusOverride = "Copied"
+				t.statusOverride = "已复制"
 			}
 			return
 		}
 		t.callSlash("copy", map[string]any{"type": "get_last_assistant_text"}, 5*time.Second, "")
 	case "name":
 		if args == "" {
-			t.addSlashNote("Usage: /name <name>")
+			t.addSlashNote("用法：/name <name>")
 			return
 		}
 		t.callSlash("name", map[string]any{"type": "set_session_name", "name": args}, 10*time.Second, args)
@@ -312,11 +312,11 @@ func (t *tui) runBuiltinSlash(name, args string) {
 	case "help":
 		t.showSlashHelp()
 	case "hotkeys":
-		t.addSlashNote("Keys: Ctrl+P models · Ctrl+T stats · Ctrl+O tools · Ctrl+V paste image · Ctrl+C abort · Ctrl+D quit · /tools show or hide tool calls")
+		t.addSlashNote("按键：Ctrl+P 模型 · Ctrl+T 统计 · Ctrl+O 工具 · Ctrl+V 粘贴图片 · Ctrl+C 中止 · Ctrl+D 退出 · /tools 显示或隐藏工具调用")
 	case "quit":
 		t.quit = true
 	default:
-		t.addSlashNote("Unknown command: /" + name)
+		t.addSlashNote("未知命令：/" + name)
 	}
 }
 
@@ -327,32 +327,32 @@ func (t *tui) runAutoCompactSlash(args string) {
 	arg := strings.ToLower(strings.TrimSpace(args))
 	if arg == "" {
 		if t.autoCompactPercent > 0 {
-			t.addSlashNote(fmt.Sprintf("Auto-compact threshold: %d%%", t.autoCompactPercent))
+			t.addSlashNote(fmt.Sprintf("自动压缩阈值：%d%%", t.autoCompactPercent))
 		} else {
-			t.addSlashNote("Auto-compact threshold: off · usage: /autocompact <1-99> | off")
+			t.addSlashNote("自动压缩阈值：关闭 · 用法：/autocompact <1-99> | off")
 		}
 		return
 	}
 	if arg == "off" || arg == "disable" || arg == "disabled" || arg == "0" {
 		t.autoCompactPercent = 0
 		if err := t.saveCurrentSettings(); err != nil {
-			t.addSlashNote("Could not save setting: " + err.Error())
+			t.addSlashNote("无法保存设置：" + err.Error())
 			return
 		}
-		t.addSlashNote("Auto-compact threshold: off")
+		t.addSlashNote("自动压缩阈值：关闭")
 		return
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(arg, "%")))
 	if err != nil || n < 1 || n > 99 {
-		t.addSlashNote("Usage: /autocompact <1-99> | off")
+		t.addSlashNote("用法：/autocompact <1-99> | off")
 		return
 	}
 	t.autoCompactPercent = n
 	if err := t.saveCurrentSettings(); err != nil {
-		t.addSlashNote("Could not save setting: " + err.Error())
+		t.addSlashNote("无法保存设置：" + err.Error())
 		return
 	}
-	t.addSlashNote(fmt.Sprintf("Auto-compact threshold: %d%%", n))
+	t.addSlashNote(fmt.Sprintf("自动压缩阈值：%d%%", n))
 	t.maybeAutoCompact()
 }
 
@@ -368,23 +368,23 @@ func (t *tui) runToolsSlash(args string) {
 	case "off", "hide", "false", "0":
 		show = false
 	default:
-		t.addSlashNote("Usage: /tools [on|off]")
+		t.addSlashNote("用法：/tools [on|off]")
 		return
 	}
 	t.showTools = show
 	if show {
-		t.addSlashNote("Tool call summaries: shown")
+		t.addSlashNote("已显示工具调用摘要")
 	} else {
-		t.addSlashNote("Tool call summaries: hidden")
+		t.addSlashNote("已隐藏工具调用摘要")
 	}
 	if err := t.saveCurrentSettings(); err != nil {
-		t.addSlashNote("Could not save setting: " + err.Error())
+		t.addSlashNote("无法保存设置：" + err.Error())
 	}
 }
 
 func (t *tui) runThinkingSlash(args string) {
 	if t.client == nil {
-		t.addSlashNote("Not connected to Pi")
+		t.addSlashNote("未连接到 Pi")
 		return
 	}
 	level := strings.ToLower(strings.TrimSpace(args))
@@ -397,7 +397,7 @@ func (t *tui) runThinkingSlash(args string) {
 
 func (t *tui) runModelSlash(args string) {
 	if t.client == nil {
-		t.addSlashNote("Not connected to Pi")
+		t.addSlashNote("未连接到 Pi")
 		return
 	}
 	target := strings.TrimSpace(args)
@@ -431,7 +431,7 @@ func (t *tui) runModelSlash(args string) {
 			}
 		}
 		if chosen == nil {
-			t.responses <- cmdResult{kind: "slash:model", err: fmt.Errorf("model %q not found", target)}
+			t.responses <- cmdResult{kind: "slash:model", err: fmt.Errorf("未找到模型 %q", target)}
 			return
 		}
 		setResp, setErr := t.client.Call(ctx, map[string]any{
@@ -445,7 +445,7 @@ func (t *tui) runModelSlash(args string) {
 
 func (t *tui) callSlash(action string, cmd map[string]any, timeout time.Duration, payload string) {
 	if t.client == nil {
-		t.addSlashNote("Not connected to Pi")
+		t.addSlashNote("未连接到 Pi")
 		return
 	}
 	go func() {
@@ -496,37 +496,37 @@ func (t *tui) onSlashResponse(r cmdResult) {
 	if r.err != nil {
 		if action == "compact" {
 			if t.compacting && !t.compactionEventSeen {
-				t.failCompactionRequest("Compaction request failed: " + r.err.Error())
+				t.failCompactionRequest("压缩请求失败：" + r.err.Error())
 				return
 			}
 			if t.compacting || t.compactionErr != "" {
 				return
 			}
 		}
-		t.addSlashNote("error: " + r.err.Error())
+		t.addSlashNote("错误：" + r.err.Error())
 		return
 	}
 	if !r.resp.Success {
 		if action == "compact" {
 			msg := r.resp.Error
 			if msg == "" {
-				msg = "pi rejected the command"
+				msg = "Pi 拒绝了该命令"
 			}
 			if t.compacting && !t.compactionEventSeen {
-				t.failCompactionRequest("Compaction request failed: " + msg)
+				t.failCompactionRequest("压缩请求失败：" + msg)
 				return
 			}
 			if t.compacting || t.compactionErr != "" {
 				return
 			}
-			t.addSlashNote("error: " + msg)
+			t.addSlashNote("错误：" + msg)
 			return
 		}
 		msg := r.resp.Error
 		if msg == "" {
-			msg = "pi rejected the command"
+			msg = "Pi 拒绝了该命令"
 		}
-		t.addSlashNote("error: " + msg)
+		t.addSlashNote("错误：" + msg)
 		return
 	}
 	switch action {
@@ -557,7 +557,7 @@ func (t *tui) onSlashResponse(r cmdResult) {
 				name = m.ID
 			}
 			t.trace.note("model_changed", map[string]any{"model": m.ID, "provider": m.Provider})
-			t.addSlashNote("Model: " + name)
+			t.addSlashNote("模型：" + name)
 		}
 	case "thinking":
 		level := r.payload
@@ -575,9 +575,9 @@ func (t *tui) onSlashResponse(r cmdResult) {
 		if level != "" {
 			t.thinking = level
 			t.trace.note("thinking_changed", map[string]any{"level": level})
-			t.addSlashNote("Thinking: " + level)
+			t.addSlashNote("思考强度：" + level)
 		} else {
-			t.addSlashNote("Thinking level unchanged")
+			t.addSlashNote("思考强度未改变")
 		}
 	case "new":
 		var data struct {
@@ -585,12 +585,12 @@ func (t *tui) onSlashResponse(r cmdResult) {
 		}
 		_ = json.Unmarshal(r.resp.Data, &data)
 		if data.Cancelled {
-			t.addSlashNote("New session cancelled")
+			t.addSlashNote("已取消新建会话")
 			return
 		}
 		t.resetSessionView()
 		t.loadState()
-		t.addSlashNote("New session")
+		t.addSlashNote("已开始新会话")
 	case "compact":
 		if t.compactionErr != "" {
 			return
@@ -599,12 +599,12 @@ func (t *tui) onSlashResponse(r cmdResult) {
 			TokensBefore         int `json:"tokensBefore"`
 			EstimatedTokensAfter int `json:"estimatedTokensAfter"`
 		}
-		msg := "Context compacted"
+		msg := "上下文已压缩"
 		if json.Unmarshal(r.resp.Data, &data) == nil && data.TokensBefore > 0 {
 			if data.EstimatedTokensAfter > 0 {
-				msg += fmt.Sprintf(" · %d → ~%d tokens", data.TokensBefore, data.EstimatedTokensAfter)
+				msg += fmt.Sprintf(" · %d → 约 %d 词元", data.TokensBefore, data.EstimatedTokensAfter)
 			} else {
-				msg += fmt.Sprintf(" · %d tokens before", data.TokensBefore)
+				msg += fmt.Sprintf(" · 压缩前 %d 词元", data.TokensBefore)
 			}
 		}
 		t.contextTokens = 0
@@ -616,28 +616,42 @@ func (t *tui) onSlashResponse(r cmdResult) {
 		}
 		if json.Unmarshal(r.resp.Data, &data) == nil && data.Text != nil && *data.Text != "" {
 			if err := writeClipboard(*data.Text); err != nil {
-				t.statusOverride = "Copy failed"
-				t.addSlashNote("Copy failed: " + err.Error())
+				t.statusOverride = "复制失败"
+				t.addSlashNote("复制失败：" + err.Error())
 			} else {
-				t.statusOverride = "Copied"
+				t.statusOverride = "已复制"
 			}
 		} else {
-			t.addSlashNote("No assistant message to copy")
+			t.addSlashNote("没有可复制的回复")
 		}
 	case "name":
 		if r.payload != "" {
-			t.addSlashNote("Session renamed to " + r.payload)
+			t.addSlashNote("会话已重命名为 " + r.payload)
 		}
 	case "export":
 		var data struct {
 			Path string `json:"path"`
 		}
 		if json.Unmarshal(r.resp.Data, &data) == nil && data.Path != "" {
-			t.addSlashNote("Exported to " + data.Path)
+			t.addSlashNote("已导出到 " + data.Path)
 		} else {
-			t.addSlashNote("Session exported")
+			t.addSlashNote("会话已导出")
 		}
 	}
+}
+
+func slashSourceLabel(source string) string {
+	switch source {
+	case "prompt":
+		return "提示词"
+	case "extension":
+		return "扩展"
+	case "skill":
+		return "技能"
+	case "builtin":
+		return "内置"
+	}
+	return source
 }
 
 func (t *tui) slashLines(w int) []sweet.Line {
@@ -665,8 +679,8 @@ func (t *tui) slashLines(w int) []sweet.Line {
 		line = append(line, sweet.Span{Text: " "}, sweet.Span{Text: "│", Style: "2"})
 		out = append(out, line)
 	}
-	title := "Commands"
-	hint := "↑↓ choose  Tab complete  Enter run  Esc close"
+	title := "命令"
+	hint := "↑↓ 选择  Tab 补全  Enter 执行  Esc 关闭"
 	header := []sweet.Span{{Text: title, Style: "1"}}
 	if gap := usable - sweet.DisplayWidth(title) - sweet.DisplayWidth(hint); gap >= 2 {
 		header = append(header, sweet.Span{Text: strings.Repeat(" ", gap)}, sweet.Span{Text: hint, Style: "2"})
@@ -719,10 +733,11 @@ func (t *tui) slashLines(w int) []sweet.Line {
 			}
 		}
 		if c.Source != "" && c.Source != "builtin" {
+			source := slashSourceLabel(c.Source)
 			if desc != "" {
-				desc += " · " + c.Source
+				desc += " · " + source
 			} else {
-				desc = c.Source
+				desc = source
 			}
 		}
 		desc = fitText(desc, descW)

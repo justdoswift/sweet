@@ -123,7 +123,7 @@ func TestRejectedPromptRestoresInputAndRemovesOptimisticTranscript(t *testing.T)
 		t.Fatal("missing rejection note")
 	}
 	note := tui.items[len(tui.items)-1].text
-	if !strings.Contains(note, "error: Agent is already processing") || !strings.Contains(note, "input restored") {
+	if !strings.Contains(note, "错误：Agent is already processing") || !strings.Contains(note, "已恢复输入") {
 		t.Fatalf("rejection note = %q", note)
 	}
 	cmds := readFakeCommands(t, logPath)
@@ -155,7 +155,7 @@ func TestFailedSteerRestoresAfterExistingDraft(t *testing.T) {
 		t.Fatal("failed steer on an active turn must not clear busy")
 	}
 	note := tui.items[len(tui.items)-1].text
-	if !strings.Contains(note, "error: pi exited") || !strings.Contains(note, "input restored") {
+	if !strings.Contains(note, "错误：pi exited") || !strings.Contains(note, "已恢复输入") {
 		t.Fatalf("failure note = %q", note)
 	}
 }

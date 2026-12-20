@@ -79,7 +79,7 @@ func TestSlashBuiltinsRunLocally(t *testing.T) {
 	ui.input = []rune("/copy")
 	ui.cursor = len(ui.input)
 	ui.submit()
-	if copied != "hello world" || ui.statusOverride != "Copied" {
+	if copied != "hello world" || ui.statusOverride != "已复制" {
 		t.Fatalf("copy result: copied=%q status=%q", copied, ui.statusOverride)
 	}
 	if len(ui.input) != 0 {
@@ -128,7 +128,7 @@ func TestSlashBuiltinsRunLocally(t *testing.T) {
 	other.input = []rune("/zzz")
 	other.cursor = len(other.input)
 	other.submit()
-	if len(other.items) != 1 || other.items[0].kind != itemNote || !strings.Contains(other.items[0].text, "Unknown command") {
+	if len(other.items) != 1 || other.items[0].kind != itemNote || !strings.Contains(other.items[0].text, "未知命令") {
 		t.Fatalf("unknown command note = %+v", other.items)
 	}
 	if len(other.input) != 0 {
@@ -180,7 +180,7 @@ func TestSlashResponsesUpdateState(t *testing.T) {
 	if tui.modelID != "m1" || tui.modelProvider != "prov" || tui.model != "Model One" {
 		t.Fatalf("model state = %q/%q/%q", tui.model, tui.modelID, tui.modelProvider)
 	}
-	if len(tui.items) == 0 || !strings.Contains(tui.items[len(tui.items)-1].text, "Model: Model One") {
+	if len(tui.items) == 0 || !strings.Contains(tui.items[len(tui.items)-1].text, "模型：Model One") {
 		t.Fatalf("model note = %+v", tui.items)
 	}
 
@@ -202,7 +202,7 @@ func TestSlashResponsesUpdateState(t *testing.T) {
 	tui.onResponse(cmdResult{kind: "slash:copy", resp: sweet.Record{
 		Success: true, Data: json.RawMessage(`{"text":"copied text"}`),
 	}})
-	if copied != "copied text" || tui.statusOverride != "Copied" {
+	if copied != "copied text" || tui.statusOverride != "已复制" {
 		t.Fatalf("copy response copied=%q status=%q", copied, tui.statusOverride)
 	}
 
@@ -219,7 +219,7 @@ func TestSlashResponsesUpdateState(t *testing.T) {
 	tui.onResponse(cmdResult{kind: "slash:new", resp: sweet.Record{
 		Success: true, Data: json.RawMessage(`{"cancelled":true}`),
 	}})
-	if last := tui.items[len(tui.items)-1].text; !strings.Contains(last, "cancelled") {
+	if last := tui.items[len(tui.items)-1].text; !strings.Contains(last, "已取消新建会话") {
 		t.Fatalf("new cancelled note = %q", last)
 	}
 	tui.onResponse(cmdResult{kind: "slash:model", resp: sweet.Record{Success: false, Error: "boom"}})
@@ -228,11 +228,19 @@ func TestSlashResponsesUpdateState(t *testing.T) {
 	}
 }
 
+func TestSlashSourceLabelsUseChinese(t *testing.T) {
+	for source, want := range map[string]string{"prompt": "提示词", "extension": "扩展", "skill": "技能", "builtin": "内置"} {
+		if got := slashSourceLabel(source); got != want {
+			t.Errorf("slashSourceLabel(%q) = %q, want %q", source, got, want)
+		}
+	}
+}
+
 func TestSlashPanelRendersAndMouseClickRunsCommand(t *testing.T) {
 	ui := &tui{width: 80, height: 24, model: "pi", input: []rune("/"), cursor: 1}
 	out := ui.frame()
 	plain := stripANSI(out)
-	for _, want := range []string{"Commands", "/model", "/compact", "/autocompact", "/stats", "Tab complete"} {
+	for _, want := range []string{"命令", "/model", "/compact", "/autocompact", "/stats", "Tab 补全"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("slash panel missing %q in frame:\n%s", want, plain)
 		}

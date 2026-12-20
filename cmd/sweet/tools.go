@@ -150,17 +150,17 @@ func subagentArgsSummary(children []subagentChild, mode string) string {
 	switch len(children) {
 	case 0:
 		if mode != "" && mode != "single" {
-			return mode
+			return subagentModeLabel(mode)
 		}
-		return "subagent"
+		return "子代理"
 	case 1:
 		c := children[0]
 		label := c.Agent
 		if label == "" {
-			label = "subagent"
+			label = "子代理"
 		}
 		if task := oneLine(c.Task); task != "" {
-			return label + ": " + truncate(task, 72)
+			return label + "：" + truncate(task, 72)
 		}
 		return label
 	default:
@@ -169,7 +169,7 @@ func subagentArgsSummary(children []subagentChild, mode string) string {
 		for _, c := range children {
 			name := c.Agent
 			if name == "" {
-				name = "subagent"
+				name = "子代理"
 			}
 			if counts[name] == 0 {
 				order = append(order, name)
@@ -180,8 +180,20 @@ func subagentArgsSummary(children []subagentChild, mode string) string {
 		for _, name := range order {
 			parts = append(parts, fmt.Sprintf("%s × %d", name, counts[name]))
 		}
-		return strings.Join(parts, ", ")
+		return strings.Join(parts, "、")
 	}
+}
+
+func subagentModeLabel(mode string) string {
+	switch mode {
+	case "single":
+		return "单个"
+	case "parallel":
+		return "并行"
+	case "workflow":
+		return "工作流"
+	}
+	return mode
 }
 
 // applySubagentUpdate merges one progress or result payload into the call.
@@ -345,28 +357,28 @@ func subagentElapsed(c subagentChild, tc toolCall) int64 {
 func (tc toolCall) subagentDigest() string {
 	if len(tc.subagents) == 0 {
 		if tc.subagentMode != "" && tc.subagentMode != "single" {
-			return "subagent: " + tc.subagentMode
+			return "子代理：" + subagentModeLabel(tc.subagentMode)
 		}
-		return "subagent"
+		return "子代理"
 	}
 	if len(tc.subagents) == 1 {
 		c := tc.subagents[0]
 		label := c.Agent
 		if label == "" {
-			label = "subagent"
+			label = "子代理"
 		}
 		if think := childThinking(c); think != "" {
-			label += " (" + think + ")"
+			label += "（" + levelName(think) + "）"
 		}
 		parts := []string{label}
 		if task := oneLine(c.Task); task != "" {
 			parts = append(parts, truncate(task, 36))
 		}
 		if status := c.Status; status != "" && status != "completed" && status != "complete" && status != "queued" {
-			parts = append(parts, status)
+			parts = append(parts, subagentStatusLabel(status))
 		}
 		if c.ToolCount > 0 {
-			parts = append(parts, fmt.Sprintf("%d tools", c.ToolCount))
+			parts = append(parts, fmt.Sprintf("%d 个工具", c.ToolCount))
 		}
 		if tok := childTokens(c); tok > 0 {
 			parts = append(parts, formatTokens(tok))
@@ -412,13 +424,13 @@ func (tc toolCall) subagentDigest() string {
 		}
 	}
 	if running > 0 {
-		parts = append(parts, fmt.Sprintf("%d running", running))
+		parts = append(parts, fmt.Sprintf("%d 个运行中", running))
 	}
 	if done > 0 {
-		parts = append(parts, fmt.Sprintf("%d done", done))
+		parts = append(parts, fmt.Sprintf("%d 个已完成", done))
 	}
 	if failed > 0 {
-		parts = append(parts, fmt.Sprintf("%d failed", failed))
+		parts = append(parts, fmt.Sprintf("%d 个失败", failed))
 	}
 	if tokens > 0 {
 		parts = append(parts, formatTokens(tokens))
@@ -443,7 +455,7 @@ func codemodeHint(code string) string {
 		}
 	}
 	if len(names) > 0 {
-		return "tools: " + strings.Join(names, ", ")
+		return "工具：" + strings.Join(names, "、")
 	}
 	for _, line := range strings.Split(code, "\n") {
 		line = strings.TrimSpace(line)
@@ -994,11 +1006,21 @@ func codemodeOps(code string) []toolOp {
 	return ops
 }
 
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
+// subagentStatusLabel turns subagent lifecycle states into display text.
+func subagentStatusLabel(status string) string {
+	switch status {
+	case "running", "started":
+		return "运行中"
+	case "queued":
+		return "排队中"
+	case "completed", "complete":
+		return "已完成"
+	case "failed", "error":
+		return "失败"
+	case "cancelled":
+		return "已取消"
 	}
-	return many
+	return status
 }
 
 func allSubagentTools(tools []toolCall) bool {
@@ -1099,48 +1121,44 @@ func toolGroupTitle(tools []toolCall) string {
 			}
 		}
 		if n == 1 {
-			return "Delegated 1 subagent"
+			return "委派了 1 个子代理"
 		}
-		return fmt.Sprintf("Delegated %d subagents", n)
+		return fmt.Sprintf("委派了 %d 个子代理", n)
 	}
 	var parts []string
 	if commands > 0 {
-		parts = append(parts, fmt.Sprintf("Ran %d %s", commands, plural(commands, "command", "commands")))
+		parts = append(parts, fmt.Sprintf("运行了 %d 个命令", commands))
 	}
 	if len(files)+len(media) > 0 {
 		var ep []string
 		if len(files) > 0 {
-			ep = append(ep, fmt.Sprintf("%d %s", len(files), plural(len(files), "file", "files")))
+			ep = append(ep, fmt.Sprintf("%d 个文件", len(files)))
 		}
 		if len(media) > 0 {
-			ep = append(ep, fmt.Sprintf("%d media %s", len(media), plural(len(media), "file", "files")))
+			ep = append(ep, fmt.Sprintf("%d 个媒体文件", len(media)))
 		}
-		parts = append(parts, "explored "+strings.Join(ep, " and "))
+		parts = append(parts, "查看了 "+strings.Join(ep, "、"))
 	}
 	if searches > 0 {
-		parts = append(parts, fmt.Sprintf("ran %d %s", searches, plural(searches, "search", "searches")))
+		parts = append(parts, fmt.Sprintf("搜索了 %d 次", searches))
 	}
 	if len(changed) > 0 {
-		s := fmt.Sprintf("changed %d %s", len(changed), plural(len(changed), "file", "files"))
+		s := fmt.Sprintf("修改了 %d 个文件", len(changed))
 		if diffKnown || added > 0 || removed > 0 {
-			s += fmt.Sprintf(" (+%d -%d)", added, removed)
+			s += fmt.Sprintf("（+%d -%d）", added, removed)
 		}
 		parts = append(parts, s)
 	}
 	if other > 0 {
-		parts = append(parts, fmt.Sprintf("ran %d %s", other, plural(other, "tool", "tools")))
+		parts = append(parts, fmt.Sprintf("调用了 %d 个工具", other))
 	}
 	if len(parts) == 0 {
 		if len(tools) == 1 {
-			return "Ran 1 tool"
+			return "调用了 1 个工具"
 		}
-		return fmt.Sprintf("Ran %d tools", len(tools))
+		return fmt.Sprintf("调用了 %d 个工具", len(tools))
 	}
-	summary := strings.Join(parts, ", ")
-	if len(summary) > 0 && summary[0] >= 'a' && summary[0] <= 'z' {
-		summary = strings.ToUpper(summary[:1]) + summary[1:]
-	}
-	return summary
+	return strings.Join(parts, "，")
 }
 
 // truncateDisplay cuts s to at most width terminal cells.
@@ -1207,7 +1225,7 @@ func (tc toolCall) renderExpanded(width int) []sweet.Line {
 			marker, style = "✗", "31"
 		}
 	}
-	head := []sweet.Span{{Text: "  " + marker + " ", Style: style}, {Text: "subagent", Style: "1"}}
+	head := []sweet.Span{{Text: "  " + marker + " ", Style: style}, {Text: "子代理", Style: "1"}}
 	if tc.args != "" {
 		head = append(head, sweet.Span{Text: " " + tc.args})
 	}
@@ -1215,18 +1233,18 @@ func (tc toolCall) renderExpanded(width int) []sweet.Line {
 	for _, c := range tc.subagents {
 		agent := c.Agent
 		if agent == "" {
-			agent = "subagent"
+			agent = "子代理"
 		}
 		line := []sweet.Span{{Text: "    ● ", Style: "2"}, {Text: agent, Style: "1"}}
 		if think := childThinking(c); think != "" {
-			line = append(line, sweet.Span{Text: " (" + think + ")", Style: "2"})
+			line = append(line, sweet.Span{Text: "（" + levelName(think) + "）", Style: "2"})
 		}
 		var stats []string
 		if status := c.Status; status != "" && status != "completed" && status != "complete" && status != "queued" {
-			stats = append(stats, status)
+			stats = append(stats, subagentStatusLabel(status))
 		}
 		if c.ToolCount > 0 {
-			stats = append(stats, fmt.Sprintf("%d tools", c.ToolCount))
+			stats = append(stats, fmt.Sprintf("%d 个工具", c.ToolCount))
 		}
 		if tok := childTokens(c); tok > 0 {
 			stats = append(stats, formatTokens(tok))

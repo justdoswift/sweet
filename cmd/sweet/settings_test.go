@@ -53,7 +53,7 @@ func TestToolSummariesHiddenByDefaultAndShownWhenEnabled(t *testing.T) {
 	}
 
 	hidden := plain()
-	if strings.Contains(hidden, "Ran 1 command") {
+	if strings.Contains(hidden, "运行了 1 个命令") {
 		t.Fatalf("tool summary should be hidden by default:\n%s", hidden)
 	}
 	if !strings.Contains(hidden, "hello there") || !strings.Contains(hidden, "all done") {
@@ -62,7 +62,7 @@ func TestToolSummariesHiddenByDefaultAndShownWhenEnabled(t *testing.T) {
 
 	tui.showTools = true
 	shown := plain()
-	if !strings.Contains(shown, "Ran 1 command") {
+	if !strings.Contains(shown, "运行了 1 个命令") {
 		t.Fatalf("turning showTools on should bring the summary back:\n%s", shown)
 	}
 }
@@ -98,7 +98,7 @@ func TestSlashToolsTogglesAndPersists(t *testing.T) {
 	if ui.showTools || loadSettings().ShowTools {
 		t.Fatal("an invalid argument should leave the setting unchanged")
 	}
-	if len(ui.items) != 1 || !strings.Contains(ui.items[0].text, "Usage: /tools") {
+	if len(ui.items) != 1 || !strings.Contains(ui.items[0].text, "用法：/tools") {
 		t.Fatalf("invalid argument note = %+v", ui.items)
 	}
 }
@@ -134,13 +134,13 @@ func TestAutoCompactThresholdPersistsAndToolsPreservesIt(t *testing.T) {
 	if !prefs.ShowTools || prefs.AutoCompactPercent != 70 {
 		t.Fatalf("after /tools on prefs=%+v, want showTools and threshold 70", prefs)
 	}
-	if note := run("/autocompact 120"); !strings.Contains(note, "Usage: /autocompact") {
+	if note := run("/autocompact 120"); !strings.Contains(note, "用法：/autocompact") {
 		t.Fatalf("invalid threshold note = %q", note)
 	}
 	if ui.autoCompactPercent != 70 || loadSettings().AutoCompactPercent != 70 {
 		t.Fatalf("invalid threshold changed setting: live=%d saved=%d", ui.autoCompactPercent, loadSettings().AutoCompactPercent)
 	}
-	if note := run("/autocompact off"); !strings.Contains(note, "off") {
+	if note := run("/autocompact off"); !strings.Contains(note, "关闭") {
 		t.Fatalf("/autocompact off note = %q", note)
 	}
 	prefs = loadSettings()

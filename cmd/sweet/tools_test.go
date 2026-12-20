@@ -34,16 +34,16 @@ func TestSubagentProgressUpdatesDigest(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("collapsed subagent group = %d lines, want 2: %+v", len(lines), lines)
 	}
-	if got := lineText(lines[0]); !strings.HasPrefix(got, "● Delegated 1 subagent") {
+	if got := lineText(lines[0]); !strings.HasPrefix(got, "● 委派了 1 个子代理") {
 		t.Errorf("summary = %q", got)
 	}
 	digest := lineText(lines[1])
-	for _, want := range []string{"sweet-oracle", "(max)", "running", "3 tools", "2.4K tok", "5.2s"} {
+	for _, want := range []string{"sweet-oracle", "（最高）", "运行中", "3 个工具", "2.4K 词元", "5.2s"} {
 		if !strings.Contains(digest, want) {
 			t.Errorf("digest %q missing %q", digest, want)
 		}
 	}
-	if got := tui.status(); !strings.HasPrefix(got, "Subagent sweet-oracle") {
+	if got := tui.status(); !strings.HasPrefix(got, "子代理 sweet-oracle") {
 		t.Errorf("status = %q, want the running subagent", got)
 	}
 
@@ -57,12 +57,12 @@ func TestSubagentProgressUpdatesDigest(t *testing.T) {
 		joined = append(joined, lineText(l))
 	}
 	all := strings.Join(joined, "\n")
-	for _, want := range []string{"sweet-oracle", "(max)", "2.4K tok", "5.2s", "→ 根因是共享 map 没有加锁。"} {
+	for _, want := range []string{"sweet-oracle", "（最高）", "2.4K 词元", "5.2s", "→ 根因是共享 map 没有加锁。"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("expanded subagent view missing %q:\n%s", want, all)
 		}
 	}
-	if got := tui.status(); !strings.Contains(got, "Thinking") {
+	if got := tui.status(); !strings.Contains(got, "思考中") {
 		t.Errorf("status after subagent ended = %q", got)
 	}
 }
@@ -80,16 +80,16 @@ func TestParallelSubagentDigest(t *testing.T) {
 	update := `{"details":{"mode":"workflow","runId":"r2","workflowChildren":{"children":[{"childId":"task-1","state":"running","agent":"sweet-quick","model":"magpie/openkodo/deepseek-v4.1-flash-1214:off"},{"childId":"task-2","state":"completed","agent":"sweet-quick","model":"magpie/openkodo/deepseek-v4.1-flash-1214:off"}]}}}`
 	tui.onEvent(sweet.Record{Type: "tool_execution_update", ToolCallID: "call-p", ToolName: "subagent", PartialResult: json.RawMessage(update)})
 	lines := tui.items[0].render(100, false)
-	if got := lineText(lines[0]); !strings.HasPrefix(got, "● Delegated 2 subagents") {
+	if got := lineText(lines[0]); !strings.HasPrefix(got, "● 委派了 2 个子代理") {
 		t.Errorf("summary = %q", got)
 	}
 	digest := lineText(lines[1])
-	for _, want := range []string{"sweet-quick × 2", "1 running", "1 done"} {
+	for _, want := range []string{"sweet-quick × 2", "1 个运行中", "1 个已完成"} {
 		if !strings.Contains(digest, want) {
 			t.Errorf("digest %q missing %q", digest, want)
 		}
 	}
-	if got := tui.status(); !strings.HasPrefix(got, "Subagent sweet-quick") {
+	if got := tui.status(); !strings.HasPrefix(got, "子代理 sweet-quick") {
 		t.Errorf("status = %q", got)
 	}
 }
@@ -109,7 +109,7 @@ func TestNestedToolCallsStayInParentGroup(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("collapsed codemode group = %d lines, want 1: %+v", len(lines), lines)
 	}
-	if got := lineText(lines[0]); got != "✓ Ran 1 command ▸" {
+	if got := lineText(lines[0]); got != "✓ 运行了 1 个命令 ▸" {
 		t.Errorf("summary = %q", got)
 	}
 }
@@ -291,6 +291,18 @@ func TestFusionLabelShownInInputBox(t *testing.T) {
 	footer := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
 	if !strings.Contains(footer, "DeepSeek V4.1 Flash · Fusion") {
 		t.Errorf("footer = %q, want Fusion label", footer)
+	}
+}
+
+func TestCodemodeHintAndSubagentModeUseChinese(t *testing.T) {
+	if got := codemodeHint("await tools.bash({}); await tools.read({});"); got != "工具：bash、read" {
+		t.Errorf("codemodeHint = %q, want 工具：bash、read", got)
+	}
+	if got := subagentModeLabel("parallel"); got != "并行" {
+		t.Errorf("subagentModeLabel(parallel) = %q, want 并行", got)
+	}
+	if got := subagentArgsSummary(nil, "workflow"); got != "工作流" {
+		t.Errorf("subagentArgsSummary(workflow) = %q, want 工作流", got)
 	}
 }
 

@@ -80,7 +80,7 @@ func TestFrameFitsWidthAcrossTerminalSizes(t *testing.T) {
 			t.Errorf("width %d: input bottom border = %q", c.w, bottom)
 		}
 		topBorder := strings.Join(rows[tui.height-2], "")
-		if !strings.Contains(topBorder, "╭") || !strings.Contains(topBorder, "╮") || !strings.Contains(topBorder, "Running bash") {
+		if !strings.Contains(topBorder, "╭") || !strings.Contains(topBorder, "╮") || !strings.Contains(topBorder, "正在运行 bash") {
 			t.Errorf("width %d: composer top border = %q", c.w, topBorder)
 		}
 	}
@@ -133,7 +133,7 @@ func TestComposerTopOmitsLocationAndTokens(t *testing.T) {
 	if got := sweet.DisplayWidth(topBorder); got > 80 {
 		t.Errorf("composer top border width = %d, want <= 80: %q", got, topBorder)
 	}
-	if !strings.Contains(topBorder, "Running") || !strings.Contains(topBorder, "bash") {
+	if !strings.Contains(topBorder, "正在运行") || !strings.Contains(topBorder, "bash") {
 		t.Errorf("composer top border lost the status: %q", topBorder)
 	}
 	if !strings.Contains(topBorder, "deepseek v4.1 flash") {
@@ -200,7 +200,7 @@ func TestRestoreHistoryMergesGroupsAndSummarizesLikeAmp(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("collapsed history group = %d lines, want 1: %+v", len(lines), lines)
 	}
-	want := "✓ Ran 1 command, explored 1 file and 1 media file, ran 1 search, changed 2 files (+4 -1), ran 1 tool ▸"
+	want := "✓ 运行了 1 个命令，查看了 1 个文件、1 个媒体文件，搜索了 1 次，修改了 2 个文件（+4 -1），调用了 1 个工具 ▸"
 	if got := lineText(lines[0]); got != want {
 		t.Errorf("history summary = %q, want %q", got, want)
 	}
@@ -212,22 +212,22 @@ func TestStatusShowsStreamingWhileAnswerStreams(t *testing.T) {
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
 	now = base.Add(3 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "Hello"}})
-	if got := tui.status(); got != "Streaming · 3s" {
-		t.Fatalf("status while streaming = %q, want Streaming · 3s", got)
+	if got := tui.status(); got != "生成中 · 3s" {
+		t.Fatalf("status while streaming = %q, want 生成中 · 3s", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "hm"}})
-	if got := tui.status(); !strings.HasPrefix(got, "Thinking · 4s") {
+	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 4s") {
 		t.Errorf("status while thinking = %q", got)
 	}
 	now = base.Add(5 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: json.RawMessage(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running bash · 5s" {
+	if got := tui.status(); got != "正在运行 bash · 5s" {
 		t.Errorf("status while running tool = %q", got)
 	}
 	now = base.Add(6 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); !strings.HasPrefix(got, "Thinking · 6s") {
+	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 6s") {
 		t.Errorf("status after tool = %q", got)
 	}
 }
@@ -311,7 +311,7 @@ func TestFrameStaysInsideTerminalWhileScrolling(t *testing.T) {
 			t.Errorf("scroll %d: header should be gone: %q", scroll, head)
 		}
 		topBorder := strings.Join(rows[tui.height-2], "")
-		if !strings.Contains(topBorder, "╭") || !strings.Contains(topBorder, "╮") || !strings.Contains(topBorder, "Running") || !strings.Contains(topBorder, "bash") {
+		if !strings.Contains(topBorder, "╭") || !strings.Contains(topBorder, "╮") || !strings.Contains(topBorder, "正在运行") || !strings.Contains(topBorder, "bash") {
 			t.Errorf("scroll %d: composer top border missing status: %q", scroll, topBorder)
 		}
 		inputRow := strings.Join(rows[tui.height-1], "")
@@ -326,11 +326,11 @@ func TestFrameStaysInsideTerminalWhileScrolling(t *testing.T) {
 
 func TestFormatTokens(t *testing.T) {
 	cases := map[int]string{
-		0:        "0 tok",
-		999:      "999 tok",
-		1000:     "1.0K tok",
-		12345:    "12.3K tok",
-		26090000: "26.09M tok",
+		0:        "0 词元",
+		999:      "999 词元",
+		1000:     "1.0K 词元",
+		12345:    "12.3K 词元",
+		26090000: "26.09M 词元",
 	}
 	for n, want := range cases {
 		if got := formatTokens(n); got != want {
@@ -390,7 +390,7 @@ func TestToolGroupRendersSummary(t *testing.T) {
 	if len(collapsed) != 1 {
 		t.Fatalf("collapsed group = %d lines, want 1 (Amp-style summary): %+v", len(collapsed), collapsed)
 	}
-	if got := lineText(collapsed[0]); got != "✗ Ran 4 commands (1 failed) ▸" {
+	if got := lineText(collapsed[0]); got != "✗ 运行了 4 个命令（1 个失败） ▸" {
 		t.Errorf("collapsed summary = %q", got)
 	}
 	if strings.Contains(lineText(collapsed[0]), "·") {
@@ -400,7 +400,7 @@ func TestToolGroupRendersSummary(t *testing.T) {
 	if len(expanded) < 5 {
 		t.Fatalf("expanded group = %d lines: %+v", len(expanded), expanded)
 	}
-	if got := lineText(expanded[0]); got != "✗ Ran 4 commands (1 failed) ▾" {
+	if got := lineText(expanded[0]); got != "✗ 运行了 4 个命令（1 个失败） ▾" {
 		t.Errorf("expanded summary = %q", got)
 	}
 	if got := lineText(expanded[1]); got != "  ● codemode const r = await tools.bash(...)" {
@@ -495,7 +495,7 @@ func TestMouseDragSelectsAndCopiesText(t *testing.T) {
 	if copied != "hello world" {
 		t.Fatalf("copied %q, want %q", copied, "hello world")
 	}
-	if tui.statusOverride != "Copied" || !tui.selActive {
+	if tui.statusOverride != "已复制" || !tui.selActive {
 		t.Fatalf("after copy status=%q selActive=%v", tui.statusOverride, tui.selActive)
 	}
 	tui.onKey(keyEvent{kind: keyRune, r: 'x'})
@@ -578,7 +578,7 @@ func TestModelPickerFiltersAndCyclesEffort(t *testing.T) {
 		texts = append(texts, lineText(l))
 	}
 	panel := strings.Join(texts, "\n")
-	for _, want := range []string{"▸ DeepSeek V4.1 Flash", "openkodo · 128K", "Effort", "Max", "search: kodo"} {
+	for _, want := range []string{"▸ DeepSeek V4.1 Flash", "openkodo · 128K", "思考强度", "最高", "筛选：kodo"} {
 		if !strings.Contains(panel, want) {
 			t.Errorf("picker is missing %q:\n%s", want, panel)
 		}
@@ -716,7 +716,7 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if tui.thinkingTokens <= 0 {
 		t.Fatalf("live thinking token estimate = %d", tui.thinkingTokens)
 	}
-	if got := tui.status(); !strings.HasPrefix(got, "Thinking · 0s · ") || !strings.HasSuffix(got, " tokens") {
+	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 0s · ") || !strings.HasSuffix(got, " 词元") {
 		t.Fatalf("input status while thinking = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "答案"}})
@@ -735,8 +735,8 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if got := tui.items[0].text; got != "最终答案" {
 		t.Errorf("answer text = %q", got)
 	}
-	if got := tui.status(); got != "Thinking · 0s · 1,234 tokens" {
-		t.Errorf("input status = %q, want Thinking · 0s · 1,234 tokens", got)
+	if got := tui.status(); got != "思考中 · 0s · 1,234 词元" {
+		t.Errorf("input status = %q, want 思考中 · 0s · 1,234 词元", got)
 	}
 	if tui.streamIdx != -1 || tui.thinkIdx != -1 {
 		t.Errorf("stream indices not reset: %d %d", tui.streamIdx, tui.thinkIdx)
@@ -747,20 +747,20 @@ func TestThinkingStatusShowsElapsedTime(t *testing.T) {
 	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
 	now := base
 	tui := &tui{width: 80, busy: true, thinkStarted: base, now: func() time.Time { return now }}
-	if got := tui.status(); got != "Thinking · 0s" {
+	if got := tui.status(); got != "思考中 · 0s" {
 		t.Fatalf("status at start = %q", got)
 	}
 	tui.height = 20
 	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
-	if !strings.Contains(topBorder, "Thinking · 0s") {
-		t.Errorf("composer top border = %q, want Thinking timer", topBorder)
+	if !strings.Contains(topBorder, "思考中 · 0s") {
+		t.Errorf("composer top border = %q, want 思考中 timer", topBorder)
 	}
 	now = base.Add(3 * time.Second)
-	if got := tui.status(); got != "Thinking · 3s" {
+	if got := tui.status(); got != "思考中 · 3s" {
 		t.Errorf("status after 3s = %q", got)
 	}
 	now = base.Add(65 * time.Second)
-	if got := tui.status(); got != "Thinking · 1m05s" {
+	if got := tui.status(); got != "思考中 · 1m05s" {
 		t.Errorf("status after 65s = %q", got)
 	}
 }
@@ -770,16 +770,16 @@ func TestResponseTimerRunsThroughTools(t *testing.T) {
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running bash · 0s" {
+	if got := tui.status(); got != "正在运行 bash · 0s" {
 		t.Fatalf("status during tool = %q", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); got != "Thinking · 4s" {
+	if got := tui.status(); got != "思考中 · 4s" {
 		t.Errorf("status after tool = %q, want total response timer to continue", got)
 	}
 	now = base.Add(6 * time.Second)
-	if got := tui.status(); got != "Thinking · 6s" {
+	if got := tui.status(); got != "思考中 · 6s" {
 		t.Errorf("status 6s after start = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
@@ -793,22 +793,22 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 	now := base
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c1", Args: []byte(`{"command":"ls"}`)})
-	if got := tui.status(); got != "Running bash · 0s" {
+	if got := tui.status(); got != "正在运行 bash · 0s" {
 		t.Fatalf("status during bash = %q", got)
 	}
 	now = base.Add(2 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c1"})
-	if got := tui.status(); got != "Thinking · 2s" {
+	if got := tui.status(); got != "思考中 · 2s" {
 		t.Errorf("status after bash = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "codemode", ToolCallID: "c2", Args: []byte(`{"code":"..."}`)})
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "c2/1", ParentToolCallID: "c2", Args: []byte(`{"command":"python3 -m pip install foo"}`)})
-	if got := tui.status(); got != "Running bash (setup) · 2s" {
+	if got := tui.status(); got != "正在运行 bash（环境准备） · 2s" {
 		t.Fatalf("status during setup = %q", got)
 	}
 	tui.height = 20
 	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
-	if !strings.Contains(topBorder, "Running bash (setup) · 2s") {
+	if !strings.Contains(topBorder, "正在运行 bash（环境准备） · 2s") {
 		t.Errorf("composer top border = %q, want setup phase and elapsed time", topBorder)
 	} else if w := sweet.DisplayWidth(topBorder); w > 80 {
 		t.Errorf("composer top border width = %d, want <= 80: %q", w, topBorder)
@@ -827,7 +827,7 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 			summary = it.text
 		}
 	}
-	if !strings.Contains(summary, "setup 3.0s") {
+	if !strings.Contains(summary, "环境准备 3.0s") {
 		t.Errorf("turn summary missing setup time: %q", summary)
 	}
 	tui.statsOpen = true
@@ -835,7 +835,7 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 	for _, l := range tui.statsLines(80) {
 		panel.WriteString(lineText(l) + "\n")
 	}
-	for _, want := range []string{"Setup time", "3.0s · 1 calls"} {
+	for _, want := range []string{"环境准备", "3.0s · 1 次调用"} {
 		if !strings.Contains(panel.String(), want) {
 			t.Errorf("stats panel missing %q in:\n%s", want, panel.String())
 		}
@@ -867,7 +867,7 @@ func TestThinkingTokenEstimateGrowsSmoothly(t *testing.T) {
 	if last <= 10 {
 		t.Fatalf("thinking estimate stuck at %d after streaming deltas", last)
 	}
-	if got := tui.status(); !strings.Contains(got, " tokens") {
+	if got := tui.status(); !strings.Contains(got, " 词元") {
 		t.Fatalf("status while thinking lost tokens: %q", got)
 	}
 	reasoning := 55
@@ -880,7 +880,7 @@ func TestThinkingTokenEstimateGrowsSmoothly(t *testing.T) {
 		t.Fatalf("thinking tokens after thinking_end = %d, want %d", tui.thinkingTokens, reasoning)
 	}
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "answer"}})
-	if got := tui.status(); !strings.HasPrefix(got, "Streaming · ") || !strings.Contains(got, "55 tokens") {
+	if got := tui.status(); !strings.HasPrefix(got, "生成中 · ") || !strings.Contains(got, "55 词元") {
 		t.Errorf("streaming status lost thinking tokens: %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "message_end", Message: []byte(`{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"answer"}],"usage":{"reasoning":55}}`)})
@@ -907,8 +907,8 @@ func TestThinkingTokenCountFallsBackToEstimate(t *testing.T) {
 	if got := tui.thinkingTokens; got != want {
 		t.Errorf("thinking tokens = %d, want estimate %d", got, want)
 	}
-	if got := tui.status(); !strings.HasSuffix(got, " · 6 tokens") {
-		t.Errorf("input status = %q, want estimated 6 tokens", got)
+	if got := tui.status(); !strings.HasSuffix(got, " · 6 词元") {
+		t.Errorf("input status = %q, want estimated 6 词元", got)
 	}
 }
 
@@ -941,7 +941,7 @@ func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
 	if len(tui.images) != 1 || tui.images[0].Type != "image" || tui.images[0].MimeType != "image/png" {
 		t.Fatalf("images = %+v", tui.images)
 	}
-	if labels := tui.attachmentLabels(80); len(labels) != 1 || labels[0] != "[image 1]" {
+	if labels := tui.attachmentLabels(80); len(labels) != 1 || labels[0] != "[图片 1]" {
 		t.Fatalf("labels = %+v", labels)
 	}
 	tui.input = []rune("describe this")
@@ -950,7 +950,7 @@ func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
 	if top := strings.Join(rows[tui.height-3], ""); !strings.Contains(top, "╭") || !strings.Contains(top, "╮") {
 		t.Errorf("composer top border = %q", top)
 	}
-	if attach := strings.Join(rows[tui.height-2], ""); !strings.Contains(attach, "[image 1]") || !strings.Contains(attach, "│") {
+	if attach := strings.Join(rows[tui.height-2], ""); !strings.Contains(attach, "[图片 1]") || !strings.Contains(attach, "│") {
 		t.Errorf("attachment row = %q", attach)
 	}
 	if input := strings.Join(rows[tui.height-1], ""); !strings.Contains(input, "› describe this") || !strings.Contains(input, "│") {
@@ -982,7 +982,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	if tui.stats.steps != 1 || tui.stats.llmTime != 5*time.Second || tui.stats.ttftTime != time.Second {
 		t.Fatalf("after first step = %+v", tui.stats)
 	}
-	if got := decodeSpeed(tui.stats); got != "10.0 tok/s" {
+	if got := decodeSpeed(tui.stats); got != "10.0/秒" {
 		t.Errorf("speed after first step = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{}`)})
@@ -998,7 +998,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	if tui.stats.steps != 2 || tui.stats.llmTime != 11*time.Second || tui.stats.toolTime != 3*time.Second || tui.stats.ttftSteps != 2 || tui.stats.ttftTime != 3*time.Second {
 		t.Fatalf("after second step = %+v", tui.stats)
 	}
-	if got := decodeSpeed(tui.stats); got != "12.5 tok/s" {
+	if got := decodeSpeed(tui.stats); got != "12.5/秒" {
 		t.Errorf("speed after second step = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
@@ -1008,7 +1008,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 			summary = it.text
 		}
 	}
-	if want := "用时 LLM 11.0s · tools 3.0s · first token 1.5s · 12.5 tok/s"; summary != want {
+	if want := "本轮用时：模型 11.0s · 工具 3.0s · 首字延迟 1.5s · 输出速度 12.5/秒"; summary != want {
 		t.Errorf("turn summary = %q, want %q", summary, want)
 	}
 	tui.statsOpen = true
@@ -1020,7 +1020,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	for _, l := range panel {
 		all += lineText(l) + "\n"
 	}
-	for _, want := range []string{"Session stats", "1 turns · 2 steps", "LLM time", "11.0s", "Tool time", "3.0s", "First token", "1.5s", "Speed", "12.5 tok/s"} {
+	for _, want := range []string{"会话统计", "1 轮 · 2 步", "模型耗时", "11.0s", "工具耗时", "3.0s", "首字延迟", "1.5s", "输出速度", "12.5/秒"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("stats panel missing %q in:\n%s", want, all)
 		}
@@ -1101,7 +1101,7 @@ func TestWhitespaceTextDoesNotSplitToolGroups(t *testing.T) {
 		t.Fatalf("tool groups not merged across whitespace text: %+v", tui.items)
 	}
 	lines := tui.items[0].render(80, false)
-	if len(lines) != 1 || lineText(lines[0]) != "✓ Ran 2 commands ▸" {
+	if len(lines) != 1 || lineText(lines[0]) != "✓ 运行了 2 个命令 ▸" {
 		t.Errorf("group summary = %+v", lines)
 	}
 }

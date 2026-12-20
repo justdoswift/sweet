@@ -90,7 +90,7 @@ func TestChecklistToolEventUpdatesBadgeAndPopup(t *testing.T) {
 	}
 	rows = boxRows(tui.frame())
 	popup := allRows(rows, tui.height)
-	for _, want := range []string{"Checklist", "1/3", "Read code", "Implement feature", "Run tests", "✓", "▸", "○"} {
+	for _, want := range []string{"任务清单", "1/3", "Read code", "Implement feature", "Run tests", "✓", "▸", "○"} {
 		if !strings.Contains(popup, want) {
 			t.Errorf("checklist popup missing %q:\n%s", want, popup)
 		}
@@ -188,19 +188,19 @@ func TestChecklistPopupScrollsLongList(t *testing.T) {
 	}
 	rows := boxRows(tui.frame())
 	text := allRows(rows, tui.height)
-	if !strings.Contains(text, "1-7 of 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 08") {
+	if !strings.Contains(text, "1-7 / 共 10") || !strings.Contains(text, "Item 01") || strings.Contains(text, "Item 08") {
 		t.Fatalf("first popup window wrong:\n%s", text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 1 || !strings.Contains(text, "2-8 of 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 08") {
+	if tui.checklistScroll != 1 || !strings.Contains(text, "2-8 / 共 10") || strings.Contains(text, "Item 01") || !strings.Contains(text, "Item 08") {
 		t.Fatalf("scroll down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyPgDn})
 	rows = boxRows(tui.frame())
 	text = allRows(rows, tui.height)
-	if tui.checklistScroll != 3 || !strings.Contains(text, "4-10 of 10") || strings.Contains(text, "Item 03") || !strings.Contains(text, "Item 10") {
+	if tui.checklistScroll != 3 || !strings.Contains(text, "4-10 / 共 10") || strings.Contains(text, "Item 03") || !strings.Contains(text, "Item 10") {
 		t.Fatalf("page down wrong (scroll=%d):\n%s", tui.checklistScroll, text)
 	}
 	tui.onKey(keyEvent{kind: keyDown})

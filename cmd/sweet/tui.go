@@ -970,7 +970,7 @@ func (t *tui) attachImage(data []byte) {
 func (t *tui) attachClipboardImage() {
 	data, err := clipboardImagePNG()
 	if err != nil {
-		t.items = append(t.items, item{kind: itemNote, text: "no image on the clipboard"})
+		t.items = append(t.items, item{kind: itemNote, text: "剪贴板里没有图片"})
 		return
 	}
 	t.attachImage(data)
@@ -987,7 +987,7 @@ func (t *tui) pasteClipboard() {
 		t.insertText(text)
 		return
 	}
-	t.items = append(t.items, item{kind: itemNote, text: "clipboard is empty"})
+	t.items = append(t.items, item{kind: itemNote, text: "剪贴板是空的"})
 }
 
 // attachmentLabels lays the attached-image chips out in rows of width cells.
@@ -998,7 +998,7 @@ func (t *tui) attachmentLabels(width int) []string {
 	var lines []string
 	cur := ""
 	for i := range t.images {
-		label := fmt.Sprintf("[image %d]", i+1)
+		label := fmt.Sprintf("[图片 %d]", i+1)
 		if cur == "" {
 			cur = label
 		} else if sweet.DisplayWidth(cur+" "+label) <= width {
@@ -1101,7 +1101,7 @@ func (t *tui) openPicker() {
 	}
 	if len(t.picker.models) == 0 {
 		t.picker.open = false
-		t.items = append(t.items, item{kind: itemNote, text: "no models available"})
+		t.items = append(t.items, item{kind: itemNote, text: "没有可用的模型"})
 		return
 	}
 	t.picker.levels = t.fetchThinkingLevels()
@@ -1161,7 +1161,7 @@ func (t *tui) chooseModel() {
 	defer cancel()
 	resp, err := t.client.Call(ctx, map[string]any{"type": "set_model", "provider": m.Provider, "modelId": m.ID})
 	if err != nil || !resp.Success {
-		msg := "could not switch model"
+		msg := "无法切换模型"
 		if err != nil {
 			msg += ": " + err.Error()
 		} else if resp.Error != "" {
@@ -1206,7 +1206,7 @@ func (t *tui) chooseModel() {
 		t.thinking = level
 		t.trace.note("thinking_changed", map[string]any{"level": level})
 	} else {
-		t.items = append(t.items, item{kind: itemNote, text: "could not set effort level"})
+		t.items = append(t.items, item{kind: itemNote, text: "无法设置思考强度"})
 	}
 }
 
@@ -1315,7 +1315,7 @@ func (t *tui) clearSelection() {
 }
 
 func (t *tui) clearCopiedNotice() {
-	if t.statusOverride == "Copied" || t.statusOverride == "Copy failed" {
+	if t.statusOverride == "已复制" || t.statusOverride == "复制失败" {
 		t.statusOverride = ""
 	}
 }
@@ -1352,9 +1352,9 @@ func (t *tui) finishSelection() {
 		text := t.selectionText()
 		if strings.TrimSpace(text) != "" {
 			if err := writeClipboard(text); err != nil {
-				t.statusOverride = "Copy failed"
+				t.statusOverride = "复制失败"
 			} else {
-				t.statusOverride = "Copied"
+				t.statusOverride = "已复制"
 			}
 			t.selActive = true
 			return
@@ -1498,7 +1498,7 @@ func (t *tui) submit() {
 		return
 	}
 	if text == "" {
-		text = "What's in this image?"
+		text = "这张图片里是什么？"
 	}
 	if strings.HasPrefix(text, "/") && t.handleSlashSubmit(text) {
 		return
@@ -1612,9 +1612,9 @@ func (t *tui) onResponse(r cmdResult) {
 			t.requestStarted = time.Time{}
 			t.resetReplyTiming()
 		}
-		note := "error: " + r.err.Error()
+		note := "错误：" + r.err.Error()
 		if t.restoreFailedPrompt(r) {
-			note += " · input restored"
+			note += " · 已恢复输入"
 		}
 		t.items = append(t.items, item{kind: itemNote, text: note})
 		return
@@ -1629,11 +1629,11 @@ func (t *tui) onResponse(r cmdResult) {
 		}
 		msg := r.resp.Error
 		if msg == "" {
-			msg = "pi rejected the command"
+			msg = "Pi 拒绝了该命令"
 		}
-		note := "error: " + msg
+		note := "错误：" + msg
 		if t.restoreFailedPrompt(r) {
-			note += " · input restored"
+			note += " · 已恢复输入"
 		}
 		t.items = append(t.items, item{kind: itemNote, text: note})
 		return
@@ -1667,7 +1667,7 @@ func (t *tui) onResponse(r cmdResult) {
 }
 
 func (t *tui) abort() {
-	t.statusOverride = "Aborting"
+	t.statusOverride = "正在中止"
 	t.trace.note("abort", nil)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1836,7 +1836,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.completeChecklist()
 		}
 		if msg.StopReason == "error" && msg.ErrorMessage != "" {
-			t.items = append(t.items, item{kind: itemNote, text: "error: " + msg.ErrorMessage})
+			t.items = append(t.items, item{kind: itemNote, text: "错误：" + msg.ErrorMessage})
 		}
 	case "tool_execution_start":
 		t.streamIdx, t.thinkIdx = -1, -1
@@ -1954,7 +1954,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			if title == "" {
 				title = ev.Method
 			}
-			t.items = append(t.items, item{kind: itemNote, text: title + " (cancelled)"})
+			t.items = append(t.items, item{kind: itemNote, text: title + "（已取消）"})
 			_ = t.client.AnswerExtension(ev.ID, map[string]any{"cancelled": true})
 		}
 	case "agent_settled":
@@ -2087,7 +2087,14 @@ func decodeSpeed(s sessionStats) string {
 	if !ok {
 		return "—"
 	}
-	return fmt.Sprintf("%.1f tok/s", speed)
+	switch {
+	case speed < 999.5:
+		return fmt.Sprintf("%.1f/秒", speed)
+	case speed < 99950:
+		return fmt.Sprintf("%.1fK/秒", speed/1000)
+	default:
+		return fmt.Sprintf("%.0fK/秒", speed/1000)
+	}
 }
 
 func firstTokenAvg(s sessionStats) string {
@@ -2099,20 +2106,20 @@ func firstTokenAvg(s sessionStats) string {
 
 // turnSummary is the compact one-line timing note added after a turn settles.
 func turnSummary(s sessionStats) string {
-	parts := []string{"LLM " + formatStatDuration(s.llmTime)}
+	parts := []string{"模型 " + formatStatDuration(s.llmTime)}
 	if s.toolTime > 0 {
-		parts = append(parts, "tools "+formatStatDuration(s.toolTime))
+		parts = append(parts, "工具 "+formatStatDuration(s.toolTime))
 	}
 	if s.setupTime > 0 {
-		parts = append(parts, "setup "+formatStatDuration(s.setupTime))
+		parts = append(parts, "环境准备 "+formatStatDuration(s.setupTime))
 	}
 	if s.ttftSteps > 0 {
-		parts = append(parts, "first token "+firstTokenAvg(s))
+		parts = append(parts, "首字延迟 "+firstTokenAvg(s))
 	}
 	if sp := decodeSpeed(s); sp != "—" {
-		parts = append(parts, sp)
+		parts = append(parts, "输出速度 "+sp)
 	}
-	return "用时 " + strings.Join(parts, " · ")
+	return "本轮用时：" + strings.Join(parts, " · ")
 }
 
 // setupStat is the stats-panel value for install/download setup time.
@@ -2121,7 +2128,7 @@ func setupStat(s sessionStats) string {
 		return "—"
 	}
 	if s.setupCalls > 0 {
-		return fmt.Sprintf("%s · %d calls", formatStatDuration(s.setupTime), s.setupCalls)
+		return fmt.Sprintf("%s · %d 次调用", formatStatDuration(s.setupTime), s.setupCalls)
 	}
 	return formatStatDuration(s.setupTime)
 }
@@ -2318,18 +2325,18 @@ func (t *tui) status() string {
 		return ""
 	}
 	tools := t.toolRunning() || len(t.nestedStarts) > 0
-	status := "Thinking"
+	status := "思考中"
 	if tools {
 		status = t.runningToolStatus()
 		if n, first := t.runningSubagents(); n == 1 && first != "" {
-			status = "Subagent " + first
+			status = "子代理 " + first
 		} else if n > 1 {
-			status = fmt.Sprintf("Subagents %d", n)
+			status = fmt.Sprintf("子代理 %d 个", n)
 		}
 	} else if t.streaming {
-		status = "Streaming"
+		status = "生成中"
 	}
-	showThinkingTokens := status == "Thinking" || status == "Streaming"
+	showThinkingTokens := status == "思考中" || status == "生成中"
 	if !t.thinkStarted.IsZero() {
 		d := t.clockNow().Sub(t.thinkStarted)
 		if d < 0 {
@@ -2343,7 +2350,7 @@ func (t *tui) status() string {
 		}
 	}
 	if showThinkingTokens && t.thinkingTokens > 0 {
-		status += " · " + formatCount(t.thinkingTokens) + " tokens"
+		status += " · " + formatCount(t.thinkingTokens) + " 词元"
 	}
 	return status
 }
@@ -2360,9 +2367,9 @@ func (t *tui) runningToolStatus() string {
 			}
 		}
 		if found && latest.name != "" {
-			status := "Running " + latest.name
+			status := "正在运行 " + latest.name
 			if latest.setup {
-				status += " (setup)"
+				status += "（环境准备）"
 			}
 			return status
 		}
@@ -2383,16 +2390,16 @@ func (t *tui) runningToolStatus() string {
 		if name == "codemode" && len(running[0].children) > 0 {
 			name += ": " + running[0].children[len(running[0].children)-1]
 		}
-		status := "Running " + name
+		status := "正在运行 " + name
 		if running[0].setup {
-			status += " (setup)"
+			status += "（环境准备）"
 		}
 		return status
 	}
 	if len(running) > 1 {
-		return fmt.Sprintf("Running %d tools", len(running))
+		return fmt.Sprintf("正在运行 %d 个工具", len(running))
 	}
-	return "Running Tools"
+	return "正在运行工具"
 }
 
 func (it *item) render(width int, expandTools bool) []sweet.Line {
@@ -2407,9 +2414,9 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		}
 		return it.lines
 	case itemThinking:
-		label := "thinking…"
+		label := "思考中…"
 		if it.thinkingTokens > 0 {
-			label = "thinking " + formatCount(it.thinkingTokens) + " tokens"
+			label = "思考中 " + formatCount(it.thinkingTokens) + " 词元"
 		}
 		return sweet.WrapText(label, []sweet.Span{{Text: "✻ ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
 	case itemToolGroup:
@@ -2433,7 +2440,7 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		}
 		summary := toolGroupTitle(it.tools)
 		if failed > 0 {
-			summary += fmt.Sprintf(" (%d failed)", failed)
+			summary += fmt.Sprintf("（%d 个失败）", failed)
 		}
 		if maxSummary := width - 4; maxSummary > 0 {
 			summary = truncateDisplay(summary, maxSummary)
@@ -2443,8 +2450,8 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 			arrow = "▾"
 		}
 		primary, rest := summary, ""
-		if i := strings.Index(summary, ", "); i >= 0 {
-			primary, rest = summary[:i], summary[i:]
+		if i := strings.Index(summary, "，"); i >= 0 {
+			primary, rest = summary[:i+len("，")], summary[i+len("，"):]
 		}
 		line := sweet.Line{{Text: marker + " ", Style: markerStyle}, {Text: primary, Style: "1"}}
 		if rest != "" {
@@ -2469,13 +2476,10 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 }
 
 // conclusionDivider is the dim rule drawn above a turn's final answer when
-// the answer follows progress updates or tool calls. It matches Markdown's
-// thematic-break width.
+// the answer follows progress updates or tool calls. It spans the transcript's
+// full content width so it lines up with the TUI edges.
 func conclusionDivider(width int) sweet.Line {
 	n := width
-	if n > 24 {
-		n = 24
-	}
 	if n < 1 {
 		n = 1
 	}
@@ -2932,12 +2936,12 @@ func footerStatusSpans(status string) []sweet.Span {
 	}
 	var spans []sweet.Span
 	switch {
-	case strings.HasPrefix(main, "Running "):
+	case strings.HasPrefix(main, "正在运行 "):
 		spans = append(spans,
-			sweet.Span{Text: "Running "},
-			sweet.Span{Text: main[len("Running "):], Style: "32"},
+			sweet.Span{Text: "正在运行 "},
+			sweet.Span{Text: main[len("正在运行 "):], Style: "32"},
 		)
-	case strings.HasPrefix(main, "Subagent ") || strings.HasPrefix(main, "Subagents "):
+	case strings.HasPrefix(main, "子代理 "):
 		spans = append(spans, sweet.Span{Text: main, Style: "32"})
 	default:
 		spans = append(spans, sweet.Span{Text: main})
@@ -3099,11 +3103,11 @@ func spansWidth(spans []sweet.Span) int {
 func formatTokens(n int) string {
 	switch {
 	case n >= 1_000_000:
-		return fmt.Sprintf("%.2fM tok", float64(n)/1e6)
+		return fmt.Sprintf("%.2fM 词元", float64(n)/1e6)
 	case n >= 1_000:
-		return fmt.Sprintf("%.1fK tok", float64(n)/1e3)
+		return fmt.Sprintf("%.1fK 词元", float64(n)/1e3)
 	default:
-		return fmt.Sprintf("%d tok", n)
+		return fmt.Sprintf("%d 词元", n)
 	}
 }
 
@@ -3298,7 +3302,7 @@ func (t *tui) statsLines(w int) []sweet.Line {
 	}
 	var out []sweet.Line
 	out = append(out, border("╭", "╮"))
-	title, hint := "Session stats", "Ctrl+T close"
+	title, hint := "会话统计", "Ctrl+T 关闭"
 	titleSpans := []sweet.Span{{Text: title, Style: "1"}}
 	if gap := usable - sweet.DisplayWidth(title) - sweet.DisplayWidth(hint); gap > 1 {
 		titleSpans = append(titleSpans, sweet.Span{Text: strings.Repeat(" ", gap)}, sweet.Span{Text: hint, Style: "2"})
@@ -3307,12 +3311,12 @@ func (t *tui) statsLines(w int) []sweet.Line {
 	out = append(out, border("├", "┤"))
 	s := t.stats
 	rows := [][2]string{
-		{"Turns", fmt.Sprintf("%d turns · %d steps", s.turns, s.steps)},
-		{"LLM time", formatStatDuration(s.llmTime)},
-		{"Tool time", formatStatDuration(s.toolTime)},
-		{"Setup time", setupStat(s)},
-		{"First token", firstTokenAvg(s)},
-		{"Speed", decodeSpeed(s)},
+		{"轮次", fmt.Sprintf("%d 轮 · %d 步", s.turns, s.steps)},
+		{"模型耗时", formatStatDuration(s.llmTime)},
+		{"工具耗时", formatStatDuration(s.toolTime)},
+		{"环境准备", setupStat(s)},
+		{"首字延迟", firstTokenAvg(s)},
+		{"输出速度", decodeSpeed(s)},
 	}
 	for _, row := range rows {
 		label, value := row[0], row[1]
@@ -3366,7 +3370,7 @@ func (t *tui) pickerLines(w int) []sweet.Line {
 	}
 	models := t.filteredModels()
 	if len(models) == 0 {
-		addRow([]sweet.Span{{Text: "No models match", Style: "2"}})
+		addRow([]sweet.Span{{Text: "没有匹配的模型", Style: "2"}})
 	} else {
 		const maxRows = 6
 		cursor := p.cursor
@@ -3429,7 +3433,7 @@ func (t *tui) pickerLines(w int) []sweet.Line {
 	}
 	if len(p.levels) > 1 {
 		out = append(out, border("├", "┤"))
-		spans := []sweet.Span{{Text: "Effort", Style: "1"}}
+		spans := []sweet.Span{{Text: "思考强度", Style: "1"}}
 		var lv []sweet.Span
 		var widths []int
 		total := 0
@@ -3447,13 +3451,13 @@ func (t *tui) pickerLines(w int) []sweet.Line {
 			widths = append(widths, sweet.DisplayWidth(name))
 			total += sweet.DisplayWidth(name)
 		}
-		pad := usable - sweet.DisplayWidth("Effort") - total
+		pad := usable - sweet.DisplayWidth("思考强度") - total
 		if pad > 0 {
 			spans = append(spans, sweet.Span{Text: strings.Repeat(" ", pad)})
 		}
 		// The content starts at column 3 (border and a space); record where
 		// each level sits for mouse clicks.
-		x := 3 + sweet.DisplayWidth("Effort") + max(pad, 0)
+		x := 3 + sweet.DisplayWidth("思考强度") + max(pad, 0)
 		p.hitEffort = len(out)
 		for i := range p.levels {
 			p.hitEffortAt = append(p.hitEffortAt, effortHit{X1: x, X2: x + widths[i] - 1, Idx: i})
@@ -3462,9 +3466,9 @@ func (t *tui) pickerLines(w int) []sweet.Line {
 		spans = append(spans, lv...)
 		addRow(spans)
 	}
-	hint := "↑↓ model   ←→ effort   type to search   Tab to choose   Esc to close"
+	hint := "↑↓ 模型   ←→ 强度   输入筛选   Tab 选择   Esc 关闭"
 	if p.filter != "" {
-		hint = "search: " + p.filter + "▏"
+		hint = "筛选：" + p.filter + "▏"
 	}
 	addRow([]sweet.Span{{Text: fitText(hint, usable), Style: "2"}})
 	out = append(out, border("╰", "╯"))
@@ -3489,19 +3493,19 @@ func formatContext(n int) string {
 func levelName(level string) string {
 	switch level {
 	case "off":
-		return "None"
+		return "关闭"
 	case "minimal":
-		return "Minimal"
+		return "极简"
 	case "low":
-		return "Low"
+		return "低"
 	case "medium":
-		return "Medium"
+		return "中"
 	case "high":
-		return "High"
+		return "高"
 	case "xhigh":
-		return "XHigh"
+		return "超高"
 	case "max":
-		return "Max"
+		return "最高"
 	}
 	return level
 }

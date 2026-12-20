@@ -81,6 +81,36 @@ func TestConclusionDividerOnlyAfterProcess(t *testing.T) {
 	}
 }
 
+func TestConclusionDividerSpansFullContentWidth(t *testing.T) {
+	for _, width := range []int{40, 80, 100, 200} {
+		left, contentW := contentGeometry(width)
+		view := &tui{
+			width: width, height: 30, model: "m",
+			items: []item{
+				{kind: itemUser, text: "do the task"},
+				{kind: itemToolGroup, tools: []toolCall{{name: "bash", ops: []toolOp{{name: "bash"}}}}},
+				{kind: itemAssistant, text: "the final answer", conclusion: true},
+			},
+		}
+		view.frame()
+		want := strings.Repeat(" ", left) + strings.Repeat("─", contentW)
+		found := false
+		for row := 1; row <= view.height; row++ {
+			raw := strings.TrimRight(lineText(view.screen[row]), " ")
+			if strings.TrimSpace(raw) == strings.Repeat("─", contentW) {
+				if raw != want {
+					t.Fatalf("width %d divider is misaligned: got %d leading spaces, want %d\n%s", width, len(raw)-len(strings.TrimLeft(raw, " ")), left, raw)
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("width %d has no %d-cell divider:\n%s", width, contentW, strings.Join(screenTextLines(view), "\n"))
+		}
+	}
+}
+
 func TestMessageEndMarksOnlyFinalAssistantAsConclusion(t *testing.T) {
 	view := &tui{width: 100, height: 30, model: "m", streamIdx: -1, thinkIdx: -1}
 	view.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "checking files"}})

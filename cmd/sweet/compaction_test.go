@@ -281,7 +281,7 @@ func TestCompactionFailureKeepsQueuePausedAndEscWithdraws(t *testing.T) {
 	}
 	foundReason := false
 	for _, it := range tui.items {
-		if it.kind == itemNote && strings.Contains(it.text, "Compaction failed: Already compacted") {
+		if it.kind == itemNote && strings.Contains(it.text, "压缩失败：Already compacted") {
 			foundReason = true
 		}
 	}
@@ -354,7 +354,7 @@ func TestCompactionCancelShowsStatusAndCtrlCAborts(t *testing.T) {
 	}
 	found := false
 	for _, it := range tui.items {
-		if it.kind == itemNote && strings.Contains(it.text, "Compaction cancelled: Request was aborted.") {
+		if it.kind == itemNote && strings.Contains(it.text, "压缩已取消：Request was aborted.") {
 			found = true
 		}
 	}
@@ -368,8 +368,8 @@ func TestCompactionCancelShowsStatusAndCtrlCAborts(t *testing.T) {
 	if tui.quit {
 		t.Fatal("Ctrl+C during compaction should abort, not quit")
 	}
-	if tui.statusOverride != "Aborting" {
-		t.Fatalf("statusOverride after Ctrl+C = %q, want Aborting", tui.statusOverride)
+	if tui.statusOverride != "正在中止" {
+		t.Fatalf("statusOverride after Ctrl+C = %q, want 正在中止", tui.statusOverride)
 	}
 	// The abort RPC reaches Pi; the fake replies so the goroutine finishes.
 	deadline := time.Now().Add(2 * time.Second)
@@ -578,7 +578,7 @@ func TestAutoCompactRPCErrorClearsLoadingAndPausesPrompt(t *testing.T) {
 	if tui.compacting {
 		t.Fatal("RPC failure without events should clear compacting loading")
 	}
-	if !strings.Contains(tui.compactionErr, "Compaction request failed: boom") {
+	if !strings.Contains(tui.compactionErr, "压缩请求失败：boom") {
 		t.Fatalf("compactionErr = %q, want request failure", tui.compactionErr)
 	}
 	if len(tui.queued) != 1 || tui.queued[0].text != "wait after error" || tui.busy {

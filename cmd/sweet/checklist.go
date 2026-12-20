@@ -203,12 +203,12 @@ func (t *tui) checklistLines(w, maxH int) []sweet.Line {
 		countStyle = "1;32"
 	}
 	count := fmt.Sprintf("%d/%d", done, total)
-	pad := usable - sweet.DisplayWidth("Checklist") - sweet.DisplayWidth(count)
+	pad := usable - sweet.DisplayWidth("任务清单") - sweet.DisplayWidth(count)
 	if pad < 1 {
 		pad = 1
 	}
 	addRow([]sweet.Span{
-		{Text: "Checklist", Style: "1"},
+		{Text: "任务清单", Style: "1"},
 		{Text: strings.Repeat(" ", pad)},
 		{Text: count, Style: countStyle},
 	})
@@ -245,9 +245,9 @@ func (t *tui) checklistLines(w, maxH int) []sweet.Line {
 		})
 	}
 
-	hint := "Esc to close"
+	hint := "Esc 关闭"
 	if len(t.checklist) > visible {
-		hint = fmt.Sprintf("↑↓ scroll  %d-%d of %d  Esc to close", start+1, start+visible, len(t.checklist))
+		hint = fmt.Sprintf("↑↓ 滚动  %d-%d / 共 %d  Esc 关闭", start+1, start+visible, len(t.checklist))
 	}
 	addRow([]sweet.Span{{Text: fitText(hint, usable), Style: "2"}})
 	out = append(out, border("╰", "╯"))
