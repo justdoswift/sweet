@@ -43,6 +43,38 @@ func (t *tui) startCompaction() {
 	t.contextKnown = false
 }
 
+// alreadyCompactedReason reports whether Pi rejected a compaction request only
+// because the session branch already ends in a compaction entry. The context
+// is already compacted, so this is a completed state rather than a failure.
+func alreadyCompactedReason(reason string) bool {
+	detail := strings.TrimSpace(reason)
+	lower := strings.ToLower(detail)
+	for _, prefix := range []string{"compaction failed: ", "compaction cancelled: "} {
+		if strings.HasPrefix(lower, prefix) {
+			detail = strings.TrimSpace(detail[len(prefix):])
+			break
+		}
+	}
+	return strings.EqualFold(detail, "already compacted")
+}
+
+// finishAlreadyCompacted closes a compaction request whose session is already
+// compacted. Pending prompts were only paused behind a possible compaction
+// failure, so let them proceed once the benign result is known.
+func (t *tui) finishAlreadyCompacted() {
+	t.compacting = false
+	t.compactionStarted = time.Time{}
+	t.contextTokens = 0
+	t.contextKnown = false
+	t.compactionErr = ""
+	t.compactionAborted = false
+	t.compactionEventSeen = true
+	if t.statusOverride == "正在中止" {
+		t.statusOverride = ""
+	}
+	t.drainQueued()
+}
+
 func (t *tui) finishCompaction(ev sweet.Record) {
 	var p compactionEndPayload
 	if len(ev.Raw) > 0 {
@@ -51,6 +83,10 @@ func (t *tui) finishCompaction(ev sweet.Record) {
 	t.compactionEventSeen = true
 	if p.Aborted || p.WillRetry || strings.TrimSpace(p.ErrorMessage) != "" {
 		reason := strings.TrimSpace(p.ErrorMessage)
+		if alreadyCompactedReason(reason) {
+			t.finishAlreadyCompacted()
+			return
+		}
 		if reason == "" {
 			switch {
 			case p.Aborted:

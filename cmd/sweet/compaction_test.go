@@ -95,6 +95,10 @@ func compactionSuccessRecord() sweet.Record {
 }
 
 func compactionFailureRecord() sweet.Record {
+	return sweet.Record{Type: "compaction_end", Raw: json.RawMessage(`{"type":"compaction_end","reason":"manual","aborted":false,"willRetry":false,"errorMessage":"Compaction failed: summarizer unavailable"}`)}
+}
+
+func compactionAlreadyCompactedRecord() sweet.Record {
 	return sweet.Record{Type: "compaction_end", Raw: json.RawMessage(`{"type":"compaction_end","reason":"manual","aborted":false,"willRetry":false,"errorMessage":"Compaction failed: Already compacted"}`)}
 }
 
@@ -253,7 +257,7 @@ func TestCompactionFailureKeepsQueuePausedAndEscWithdraws(t *testing.T) {
 	submitPromptForTest(tui, "keep me")
 	tui.onEvent(compactionFailureRecord())
 
-	if tui.compacting || tui.compactionErr != "Compaction failed: Already compacted" || tui.compactionAborted {
+	if tui.compacting || tui.compactionErr != "Compaction failed: summarizer unavailable" || tui.compactionAborted {
 		t.Fatalf("failure state compacting=%v err=%q aborted=%v", tui.compacting, tui.compactionErr, tui.compactionAborted)
 	}
 	if len(tui.queued) != 1 || tui.queued[0].text != "keep me" {
@@ -281,7 +285,7 @@ func TestCompactionFailureKeepsQueuePausedAndEscWithdraws(t *testing.T) {
 	}
 	foundReason := false
 	for _, it := range tui.items {
-		if it.kind == itemNote && strings.Contains(it.text, "压缩失败：Already compacted") {
+		if it.kind == itemNote && strings.Contains(it.text, "压缩失败：summarizer unavailable") {
 			foundReason = true
 		}
 	}
@@ -589,5 +593,82 @@ func TestAutoCompactRPCErrorClearsLoadingAndPausesPrompt(t *testing.T) {
 	}
 	if cmds := promptCommands(t, logPath); len(cmds) != 0 {
 		t.Fatalf("prompt sent after RPC failure: %+v", cmds)
+	}
+}
+
+func TestAlreadyCompactedIsBenignAndDrainsQueue(t *testing.T) {
+	client, logPath := newCompactionFakePi(t)
+	tui := newCompactionTUI(client)
+	tui.onEvent(compactionStartRecord())
+	submitPromptForTest(tui, "after already compacted")
+	if len(tui.queued) != 1 {
+		t.Fatalf("queued before already-compacted = %+v, want one", tui.queued)
+	}
+
+	tui.onEvent(compactionAlreadyCompactedRecord())
+	if tui.compacting || tui.compactionErr != "" || tui.compactionAborted {
+		t.Fatalf("already compacted state compacting=%v err=%q aborted=%v, want clean", tui.compacting, tui.compactionErr, tui.compactionAborted)
+	}
+	waitPromptResponse(t, tui, "prompt")
+	if len(tui.queued) != 0 {
+		t.Fatalf("queued after already compacted = %+v, want drained", tui.queued)
+	}
+	cmds := promptCommands(t, logPath)
+	if len(cmds) != 1 || cmds[0]["message"] != "after already compacted" {
+		t.Fatalf("prompts after already compacted = %+v, want queued prompt sent", cmds)
+	}
+	if rows := boxRows(tui.frame()); strings.Contains(rows[tui.height], "压缩失败") {
+		t.Fatalf("already compacted footer = %q, must not stay in failure", rows[tui.height])
+	}
+
+	tui.onResponse(cmdResult{kind: "slash:compact", resp: sweet.Record{Success: false, Error: "Already compacted"}})
+	foundBenign := false
+	for _, it := range tui.items {
+		if it.kind != itemNote {
+			continue
+		}
+		if strings.Contains(it.text, "压缩失败") || strings.Contains(it.text, "错误：Already compacted") {
+			t.Fatalf("already compacted left a failure note: %+v", tui.items)
+		}
+		if strings.Contains(it.text, "上下文已是压缩状态") {
+			foundBenign = true
+		}
+	}
+	if !foundBenign {
+		t.Fatalf("already compacted benign note missing: %+v", tui.items)
+	}
+	if tui.compactionErr != "" {
+		t.Fatalf("already compacted response set error %q", tui.compactionErr)
+	}
+}
+
+func TestAlreadyCompactedResponseBeforeEventsDrainsQueue(t *testing.T) {
+	client, logPath := newCompactionFakePi(t)
+	tui := newCompactionTUI(client)
+	// Same in-flight state requestAutoCompaction establishes, without the
+	// fake Pi's own compact response racing the prompt response we assert on.
+	tui.compacting = true
+	tui.contextKnown = true
+	tui.contextTokens = 90880
+	tui.queued = []queuedPrompt{{text: "queued behind auto compaction", shown: "queued behind auto compaction"}}
+	if !tui.compacting || len(tui.queued) != 1 {
+		t.Fatalf("auto compaction state compacting=%v queued=%d, want active with one queued", tui.compacting, len(tui.queued))
+	}
+
+	// Pi may reject the RPC before Sweet drains the matching compaction events.
+	tui.onResponse(cmdResult{kind: "slash:compact", resp: sweet.Record{Success: false, Error: "Already compacted"}})
+	if tui.compacting || tui.compactionErr != "" {
+		t.Fatalf("response-first state compacting=%v err=%q, want clean", tui.compacting, tui.compactionErr)
+	}
+	waitPromptResponse(t, tui, "prompt")
+	if cmds := promptCommands(t, logPath); len(cmds) != 1 || cmds[0]["message"] != "queued behind auto compaction" {
+		t.Fatalf("prompts after response-first already compacted = %+v", cmds)
+	}
+
+	// The trailing events for the same request must not reopen it as a failure.
+	tui.onEvent(compactionStartRecord())
+	tui.onEvent(compactionAlreadyCompactedRecord())
+	if tui.compacting || tui.compactionErr != "" || len(tui.queued) != 0 {
+		t.Fatalf("after trailing events compacting=%v err=%q queued=%d", tui.compacting, tui.compactionErr, len(tui.queued))
 	}
 }

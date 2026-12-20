@@ -519,6 +519,11 @@ func (t *tui) onSlashResponse(r cmdResult) {
 	action := strings.TrimPrefix(r.kind, "slash:")
 	if r.err != nil {
 		if action == "compact" {
+			if alreadyCompactedReason(r.err.Error()) {
+				t.finishAlreadyCompacted()
+				t.addSlashNote("上下文已是压缩状态，无需重复压缩")
+				return
+			}
 			if t.compacting && !t.compactionEventSeen {
 				t.failCompactionRequest("压缩请求失败：" + r.err.Error())
 				return
@@ -535,6 +540,11 @@ func (t *tui) onSlashResponse(r cmdResult) {
 			msg := r.resp.Error
 			if msg == "" {
 				msg = "Pi 拒绝了该命令"
+			}
+			if alreadyCompactedReason(msg) {
+				t.finishAlreadyCompacted()
+				t.addSlashNote("上下文已是压缩状态，无需重复压缩")
+				return
 			}
 			if t.compacting && !t.compactionEventSeen {
 				t.failCompactionRequest("压缩请求失败：" + msg)
