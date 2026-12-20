@@ -144,6 +144,94 @@ function formatSyntaxProblem(problem: SyntaxProblem, code: string): string {
 	return out;
 }
 
+const CODEMODE_INNER_TIMEOUT_RESERVE_MS = 30_000;
+const CODEMODE_DEFAULT_BASH_TIMEOUT_S = 300;
+
+function readDeclaredTimeoutMs(code: string): number | null {
+	const nl = code.indexOf("\n");
+	const first = (nl < 0 ? code : code.slice(0, nl)).replace(/\r$/, "").trimStart();
+	const prefix = "// @options:";
+	if (!first.startsWith(prefix)) return null;
+	try {
+		const parsed = JSON.parse(first.slice(prefix.length).trim());
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		const value = (parsed as Record<string, unknown>).timeout_ms;
+		return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+function codemodeInnerTimeoutSeconds(outerTimeoutMs: number): number {
+	const reserve = Math.min(CODEMODE_INNER_TIMEOUT_RESERVE_MS, Math.floor(outerTimeoutMs * 0.2));
+	return Math.max(1, Math.floor((outerTimeoutMs - reserve) / 1000));
+}
+
+function wrapCodemodeRuntime(code: string, outerTimeoutMs: number): string {
+	const capSeconds = codemodeInnerTimeoutSeconds(outerTimeoutMs);
+	const lines = code.split("\n");
+	let header = "";
+	let body = code;
+	if (lines[0]?.trimStart().startsWith("// @options:")) {
+		header = lines.shift()! + "\n";
+		body = lines.join("\n");
+	}
+	const start = [
+		"await (async (__sweetToolsOrig, __sweetImageOrig) => {",
+		"  const __sweetBashCapSeconds = " + String(capSeconds) + ";",
+		"  const __sweetImageBlock = (value) => value !== null && typeof value === \"object\" && !Array.isArray(value) && value.type === \"image\" && typeof value.data === \"string\" && value.data !== \"\";",
+		"  const __sweetImage = (value) => {",
+		"    let normalized = value;",
+		"    if (Array.isArray(value)) {",
+		"      const blocks = value.filter(__sweetImageBlock);",
+		"      if (blocks.length === 1) normalized = blocks[0];",
+		"      else if (blocks.length > 1) throw new TypeError(\"image got multiple image blocks; pass one image block explicitly\");",
+		"    } else if (value && typeof value === \"object\" && value.type !== \"image\" && value.image_url === undefined) {",
+		"      const content = Array.isArray(value.content) ? value.content : null;",
+		"      if (content) {",
+		"        const blocks = content.filter(__sweetImageBlock);",
+		"        if (blocks.length === 1) normalized = blocks[0];",
+		"        else if (blocks.length > 1) throw new TypeError(\"image got multiple image blocks; pass one image block explicitly\");",
+		"        else throw new TypeError(\"image got no image block in the tool result content\");",
+		"      }",
+		"    }",
+		"    return __sweetImageOrig(normalized);",
+		"  };",
+		"  const __sweetToolsBase = Object.create(null);",
+		"  for (const key of Reflect.ownKeys(__sweetToolsOrig)) {",
+		"    try { __sweetToolsBase[key] = __sweetToolsOrig[key]; } catch {}",
+		"  }",
+		"  const __sweetBashOrig = __sweetToolsBase.bash;",
+		"  let __sweetBashWrapped;",
+		"  if (typeof __sweetBashOrig === \"function\") {",
+		"    __sweetBashWrapped = (args) => {",
+		"      if (!args || typeof args !== \"object\" || Array.isArray(args)) return __sweetBashOrig(args);",
+		"      const raw = args.timeout;",
+		"      if (raw === undefined || raw === null) return __sweetBashOrig(args);",
+		"      const requested = typeof raw === \"string\" ? Number(raw) : raw;",
+		"      if (!Number.isFinite(requested) || requested <= __sweetBashCapSeconds) return __sweetBashOrig(args);",
+		"      return Promise.resolve(__sweetBashOrig({ ...args, timeout: __sweetBashCapSeconds })).then((result) => {",
+		"        if (result && typeof result === \"object\" && !Array.isArray(result) && !(\"timeout_capped_to\" in result)) return { ...result, timeout_capped_to: __sweetBashCapSeconds };",
+		"        return result;",
+		"      });",
+		"    };",
+		"    __sweetToolsBase.bash = __sweetBashWrapped;",
+		"  }",
+		"  const tools = new Proxy(__sweetToolsBase, {",
+		"    get(target, prop, receiver) {",
+		"      if (prop in target) return Reflect.get(target, prop, receiver);",
+		"      const value = Reflect.get(__sweetToolsOrig, prop, __sweetToolsOrig);",
+		"      if (value === __sweetBashOrig && __sweetBashWrapped) return __sweetBashWrapped;",
+		"      return value;",
+		"    },",
+		"  });",
+		"  const image = __sweetImage;",
+		"  const __sweetResult = await (async () => {",
+	].join("\n");
+	const end = "\n  })();\n  if (__sweetResult !== undefined) text(__sweetResult);\n})(tools, image);";
+	return header + start + "\n" + body + end;
+}
+
 function withTimeout(code: string, ms: number): string {
 	const nl = code.indexOf('\n');
 	const first = (nl < 0 ? code : code.slice(0, nl)).replace(/\r$/, '');
@@ -193,7 +281,15 @@ export default function (pi: any) {
 					return { block: true, reason: formatSyntaxProblem(problem, input.code) };
 				}
 			}
-			input.code = withTimeout(input.code, configuredTimeoutMs());
+			const configuredMs = configuredTimeoutMs();
+			const timedCode = withTimeout(input.code, configuredMs);
+			const outerTimeoutMs = readDeclaredTimeoutMs(timedCode);
+			if (outerTimeoutMs === null) {
+				input.code = timedCode;
+			} else {
+				const wrappedCode = wrapCodemodeRuntime(timedCode, outerTimeoutMs);
+				input.code = checkCodemodeSyntax(wrappedCode) === null ? wrappedCode : timedCode;
+			}
 		});
 	} catch {
 		// A Pi without tool_call hooks must not break the session.

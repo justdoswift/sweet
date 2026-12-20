@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -13,17 +14,33 @@ import (
 
 // traceOpStat is one operation group's aggregate for a session.
 type traceOpStat struct {
-	Kind          string
-	Name          string
-	Count         int
-	Failures      int
-	Interruptions int
-	Setup         int
-	TotalMs       int64
-	MaxMs         int64
-	LastError     string
-	FailureKinds  map[string]int
-	RootTools     map[string]int
+	Kind           string
+	Name           string
+	Count          int
+	Failures       int
+	Interruptions  int
+	Setup          int
+	TotalMs        int64
+	MaxMs          int64
+	LastError      string
+	FailureKinds   map[string]int
+	RootTools      map[string]int
+	FailureSamples []traceFailureSample
+}
+
+// traceFailureSample keeps a bounded, redacted sample of a failed operation so
+// the stats view can still explain an error after the raw trace is gone.
+type traceFailureSample struct {
+	At          string `json:"at"`
+	FailureKind string `json:"failure_kind"`
+	Tool        string `json:"tool,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+var failureSampleSecretRE = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|authorization)\b\s*([:=])\s*[^\s,;]+`)
+
+func redactFailureSampleError(msg string) string {
+	return failureSampleSecretRE.ReplaceAllString(msg, "$1$2[REDACTED]")
 }
 
 func isInterruptionKind(kind string) bool {
@@ -206,10 +223,27 @@ func (tr *sessionTrace) recordOperation(kind, name string, startMs, durationMs i
 			tr.interruptions++
 		} else {
 			stat.Failures++
-			if msg, _ := fields["error"].(string); strings.TrimSpace(msg) != "" {
+			msg, _ := fields["error"].(string)
+			if strings.TrimSpace(msg) != "" {
 				stat.LastError = truncate(strings.TrimSpace(msg), 240)
 			} else if stat.LastError == "" {
 				stat.LastError = failureKind
+			}
+			if len(stat.FailureSamples) < 5 {
+				sampleMsg := strings.TrimSpace(msg)
+				if sampleMsg == "" {
+					sampleMsg = failureKind
+				}
+				tool := strings.TrimSpace(kind + "/" + name)
+				if root, _ := fields["root_tool"].(string); strings.TrimSpace(root) != "" {
+					tool = strings.TrimSpace(root)
+				}
+				stat.FailureSamples = append(stat.FailureSamples, traceFailureSample{
+					At:          time.Now().UTC().Format(time.RFC3339),
+					FailureKind: failureKind,
+					Tool:        tool,
+					Error:       truncate(redactFailureSampleError(sampleMsg), 300),
+				})
 			}
 		}
 	}
@@ -445,6 +479,9 @@ func (tr *sessionTrace) writeSummary(open ...bool) {
 		}
 		if len(st.RootTools) > 0 {
 			entry["root_tools"] = st.RootTools
+		}
+		if len(st.FailureSamples) > 0 {
+			entry["failure_samples"] = st.FailureSamples
 		}
 		ops[st.Kind+"/"+st.Name] = entry
 	}

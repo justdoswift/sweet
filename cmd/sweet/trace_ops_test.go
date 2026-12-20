@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/justdoswift/sweet/sweet"
@@ -87,4 +88,50 @@ func splitLines(data []byte) [][]byte {
 		out = append(out, data[start:])
 	}
 	return out
+}
+
+func TestTraceFailureSamplesBoundedAndRedacted(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SWEET_LOG_DIR", dir)
+	t.Setenv("SWEET_LOG", "1")
+	tr := newSessionTrace("test")
+	if tr == nil {
+		t.Fatal("newSessionTrace returned nil")
+	}
+	for i := 0; i < 7; i++ {
+		tr.recordOperation("tool", "codemode", 0, 10, false, map[string]any{
+			"error":     "script failed password=secret" + string(rune('0'+i)) + " boom",
+			"root_tool": "edit",
+		})
+	}
+	tr.recordOperation("tool", "codemode", 0, 10, false, map[string]any{
+		"error": "aborted", "failure_kind": "user_aborted",
+	})
+	tr.close()
+	data, err := os.ReadFile(filepath.Join(dir, "summary.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := splitLines(data)
+	var rec map[string]any
+	if err := json.Unmarshal(lines[len(lines)-1], &rec); err != nil {
+		t.Fatalf("summary line: %v", err)
+	}
+	ops := rec["operations"].(map[string]any)
+	codemode := ops["tool/codemode"].(map[string]any)
+	samples, ok := codemode["failure_samples"].([]any)
+	if !ok || len(samples) != 5 {
+		t.Fatalf("failure_samples = %v (type %T), want 5 entries", codemode["failure_samples"], codemode["failure_samples"])
+	}
+	first := samples[0].(map[string]any)
+	if first["failure_kind"] != "script_error" || first["tool"] != "edit" || first["at"] == "" {
+		t.Fatalf("first failure sample = %v", first)
+	}
+	errText, _ := first["error"].(string)
+	if !strings.Contains(errText, "[REDACTED]") || strings.Contains(errText, "secret0") {
+		t.Fatalf("failure sample was not redacted: %q", errText)
+	}
+	if codemode["failures"].(float64) != 7 || codemode["interruptions"].(float64) != 1 {
+		t.Fatalf("codemode failures/interruptions = %v/%v, want 7/1", codemode["failures"], codemode["interruptions"])
+	}
 }
