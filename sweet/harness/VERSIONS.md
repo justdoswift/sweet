@@ -5,10 +5,12 @@
 - Prompt: Plan F reasoning guidance (`extensions/plan-f.ts`).
 - Tool layer: Sweet bash/read/edit/write tools with E1 setup-budget defaults.
 - Before every codemode call: JavaScript syntax preflight with precise original
-  line/column/source diagnostics; unescaped template-string backticks are
-  safely repaired only when the repaired script parses cleanly, otherwise the
-  invalid script is blocked without running any tool. Syntax guidance is always
-  included in the prompt.
+  line/column/source diagnostics; unescaped template-string backticks and
+  literal interpolation markers are safely repaired only when the repaired
+  script parses cleanly, and undeclared simple ${...} placeholders inside
+  template strings are escaped before evaluation; otherwise the invalid script
+  is blocked without running any tool. Syntax guidance is always included in the
+  prompt.
 - Timeouts: codemode default 330s (or SWEET_BASH_TIMEOUT + 30s); nested bash
   timeout returns a soft structured result so the script can continue.
 

@@ -18,6 +18,7 @@ const CODEMODE_SYNTAX_GUIDANCE = [
 	"- Scripts are JavaScript ES modules: top-level await works; top-level return is not allowed. There is no import/require and no Node.js built-ins or browser timers: do not use node:fs/promises, setTimeout or setInterval. Use only await tools.bash/read/write/edit and other tools.*; wait by awaiting the tool call.",
 	"- Variables do not persist between codemode calls. Keep dependent steps in one awaited script; use store/load for JSON values that must survive between calls.",
 	"- Use tools.write to create generated scripts and long text. For Python, shell or Markdown, assemble the content as an array of single-quoted lines joined with a newline, or write it directly with tools.write; prefer tools.bash to run it. Do not paste long other-language code into a JS template literal.",
+	"- Never put shell, Markdown or Python text containing " + String.fromCharCode(36) + "{...} inside a JS template literal: JS evaluates interpolation before the tool runs. Use single-quoted strings joined with newlines or tools.write/tools.edit.",
 	"- If a JS template literal is unavoidable, escape every literal backtick as " +
 		String.fromCharCode(92) + String.fromCharCode(96) +
 		" and every template interpolation marker as " + String.fromCharCode(92) + "$" + "{...}; otherwise a backtick, dollar-brace or stray newline causes a Parse error.",
@@ -110,26 +111,184 @@ function unescapedBacktickPositions(code: string): number[] {
 // tryRepairTemplateBackticks escapes the backticks inside one candidate
 // template literal and accepts the result only if the whole script parses.
 // Invalid scripts stay blocked; valid scripts are never touched.
-function tryRepairTemplateBackticks(code: string): string | null {
+function escapeTemplateInterpolationMarkers(text: string): string {
+	let out = "";
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "$" && text[i + 1] === "{") {
+			let slashes = 0;
+			for (let j = i - 1; j >= 0 && text[j] === "\\"; j--) slashes++;
+			if (slashes % 2 === 0) {
+				out += "\\$";
+				continue;
+			}
+		}
+		out += ch;
+	}
+	return out;
+}
+
+function tryRepairTemplateLiteral(code: string, escapeInterpolations: boolean): string | null {
 	const positions = unescapedBacktickPositions(code);
-	if (positions.length < 3 || positions.length > 96) return null;
+	const minGap = escapeInterpolations ? 1 : 2;
+	if (positions.length < minGap + 1 || positions.length > 96) return null;
 	const tick = String.fromCharCode(96);
 	let attempts = 0;
-	for (let a = 0; a < positions.length - 2; a++) {
-		for (let b = positions.length - 1; b >= a + 2; b--) {
+	for (let a = 0; a < positions.length - minGap; a++) {
+		for (let b = positions.length - 1; b >= a + minGap; b--) {
 			if (++attempts > 2000) return null;
-			let out = "";
-			let last = 0;
+			const start = positions[a];
+			const end = positions[b];
+			let body = "";
+			let last = start + 1;
 			for (let k = a + 1; k < b; k++) {
-				const p = positions[k];
-				out += code.slice(last, p) + "\\" + tick;
-				last = p + 1;
+				body += code.slice(last, positions[k]) + "\\" + tick;
+				last = positions[k] + 1;
 			}
-			out += code.slice(last);
+			body += code.slice(last, end);
+			if (escapeInterpolations) body = escapeTemplateInterpolationMarkers(body);
+			const out = code.slice(0, start + 1) + body + code.slice(end);
 			if (checkCodemodeSyntax(out) === null) return out;
 		}
 	}
 	return null;
+}
+
+// tryRepairTemplateBackticks escapes inner backticks first; if that does not
+// parse cleanly, it also escapes interpolation markers inside the candidate
+// template literal. A script is changed only when the whole result parses.
+function tryRepairTemplateBackticks(code: string): string | null {
+	return tryRepairTemplateLiteral(code, false) ?? tryRepairTemplateLiteral(code, true);
+}
+
+const CODEMODE_RUNTIME_GLOBALS = new Set([
+	"tools", "text", "image", "store", "load", "globalThis", "global", "process", "console", "Buffer", "require", "module", "exports", "__dirname", "__filename",
+	"Math", "JSON", "Date", "Object", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Promise",
+	"Map", "Set", "WeakMap", "WeakSet", "WeakRef", "RegExp", "Error", "TypeError", "ReferenceError", "SyntaxError", "RangeError", "URIError", "AggregateError",
+	"ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
+	"Intl", "Reflect", "Proxy", "Function", "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "AbortController", "AbortSignal",
+	"parseInt", "parseFloat", "isNaN", "isFinite", "NaN", "Infinity", "undefined", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI", "eval", "atob", "btoa", "structuredClone", "crypto", "fetch", "setTimeout", "setInterval", "clearTimeout", "clearInterval",
+	"arguments", "this", "super", "await",
+]);
+
+function hasCodeWord(text: string, word: string): boolean {
+	const isWordChar = (c: string) => /[A-Za-z0-9_$]/.test(c);
+	let from = 0;
+	while (from <= text.length) {
+		const at = text.indexOf(word, from);
+		if (at < 0) return false;
+		const before = at > 0 ? text[at - 1] : "";
+		const after = at + word.length < text.length ? text[at + word.length] : "";
+		if (!isWordChar(before) && !isWordChar(after)) return true;
+		from = at + 1;
+	}
+	return false;
+}
+
+// repairLiteralTemplateInterpolations escapes dollar-brace interpolation
+// inside a template literal when the identifier appears nowhere in the JS
+// code outside template literals and is not a runtime global. Shell snippets
+// containing things like "value=DOLLAR-BRACE" would otherwise be evaluated by
+// JS and fail with ReferenceError before any tool runs.
+function repairLiteralTemplateInterpolations(code: string): string | null {
+	const n = code.length;
+	const tick = String.fromCharCode(96);
+	const skeleton = new Array<string>(n);
+	for (let i = 0; i < n; i++) skeleton[i] = code[i] === "\n" || code[i] === "\r" ? code[i] : " ";
+	const occurrences: { start: number; end: number; ident: string }[] = [];
+	const blankRange = (from: number, to: number) => {
+		for (let k = from; k < to && k < n; k++) {
+			if (code[k] !== "\n" && code[k] !== "\r") skeleton[k] = " ";
+		}
+	};
+	const skipQuoted = (start: number, quote: string): number => {
+		let j = start + 1;
+		while (j < n) {
+			if (code[j] === "\\") { j += 2; continue; }
+			if (code[j] === quote) return j + 1;
+			j++;
+		}
+		return n;
+	};
+	const skipComment = (start: number): number => {
+		if (code[start + 1] === "/") {
+			let j = start + 2;
+			while (j < n && code[j] !== "\n") j++;
+			return j;
+		}
+		const end = code.indexOf("*/", start + 2);
+		return end < 0 ? n : end + 2;
+	};
+	const scanTemplate = (start: number): number => {
+		let j = start + 1;
+		while (j < n) {
+			const ch = code[j];
+			if (ch === "\\") { j += 2; continue; }
+			if (ch === tick) return j + 1;
+			if (ch === "$" && code[j + 1] === "{") {
+				let depth = 1;
+				let k = j + 2;
+				while (k < n && depth > 0) {
+					const c = code[k];
+					if (c === "\\") { k += 2; continue; }
+					if (c === "'" || c === '"') { k = skipQuoted(k, c); continue; }
+					if (c === tick) { k = scanTemplate(k); continue; }
+					if (c === "/" && (code[k + 1] === "/" || code[k + 1] === "*")) { k = skipComment(k); continue; }
+					if (c === "{") depth++;
+					else if (c === "}") { depth--; if (depth === 0) { k++; break; } }
+					k++;
+				}
+				if (depth === 0) {
+					const raw = code.slice(j + 2, k - 1).trim();
+					if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(raw)) occurrences.push({ start: j, end: k, ident: raw });
+				}
+				j = k;
+				continue;
+			}
+			j++;
+		}
+		return n;
+	};
+	let i = 0;
+	while (i < n) {
+		const ch = code[i];
+		const next = code[i + 1];
+		if (ch === "/" && (next === "/" || next === "*")) {
+			const end = skipComment(i);
+			blankRange(i, end);
+			i = end;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			const end = skipQuoted(i, ch);
+			blankRange(i, end);
+			i = end;
+			continue;
+		}
+		if (ch === tick) {
+			const end = scanTemplate(i);
+			blankRange(i, end);
+			i = end;
+			continue;
+		}
+		skeleton[i] = ch;
+		i++;
+	}
+	if (occurrences.length === 0) return null;
+	const skeletonText = skeleton.join("");
+	let out = "";
+	let last = 0;
+	let changed = false;
+	for (const occ of occurrences) {
+		if (CODEMODE_RUNTIME_GLOBALS.has(occ.ident)) continue;
+		if (hasCodeWord(skeletonText, occ.ident)) continue;
+		out += code.slice(last, occ.start) + "\\$" + code.slice(occ.start + 1, occ.end);
+		last = occ.end;
+		changed = true;
+	}
+	if (!changed) return null;
+	out += code.slice(last);
+	return out;
 }
 
 function formatSyntaxProblem(problem: SyntaxProblem, code: string): string {
@@ -281,6 +440,8 @@ export default function (pi: any) {
 					return { block: true, reason: formatSyntaxProblem(problem, input.code) };
 				}
 			}
+			const literalRepaired = repairLiteralTemplateInterpolations(input.code);
+			if (literalRepaired !== null) input.code = literalRepaired;
 			const configuredMs = configuredTimeoutMs();
 			const timedCode = withTimeout(input.code, configuredMs);
 			const outerTimeoutMs = readDeclaredTimeoutMs(timedCode);

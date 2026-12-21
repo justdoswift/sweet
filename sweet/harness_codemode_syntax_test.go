@@ -62,9 +62,24 @@ func TestCodemodeTemplateRepair(t *testing.T) {
 			wantOutput: "a " + bt + "b" + bt + " and " + bt + "c" + bt + " d",
 		},
 		{
+			name:       "literal shell interpolation in template is escaped",
+			script:     "const s = " + bt + "#!/bin/bash\necho variant=$" + "{variant}" + bt + "; text(s);\n",
+			wantOutput: "echo variant=$" + "{variant}",
+		},
+		{
+			name:       "literal interpolation marker syntax error is repaired",
+			script:     "const s = " + bt + "path=$" + "{...}" + bt + "; text(s);\n",
+			wantOutput: "path=$" + "{...}",
+		},
+		{
 			name:       "valid interpolation is untouched",
 			script:     "const n = 2; const s = " + bt + "n=$" + "{n + 1}" + bt + "; text(s);\n",
 			wantOutput: "n=3",
+		},
+		{
+			name:       "declared simple interpolation stays dynamic",
+			script:     "const variant = \"f\"; const s = " + bt + "variant=$" + "{variant}" + bt + "; text(s);\n",
+			wantOutput: "variant=f",
 		},
 		{
 			name:    "non-backtick syntax error stays blocked",
