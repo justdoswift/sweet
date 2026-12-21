@@ -2416,11 +2416,11 @@ func decodeSpeed(s sessionStats) string {
 	}
 	switch {
 	case speed < 999.5:
-		return fmt.Sprintf("%.1f/秒", speed)
+		return fmt.Sprintf("%.1f词元/秒", speed)
 	case speed < 99950:
-		return fmt.Sprintf("%.1fK/秒", speed/1000)
+		return fmt.Sprintf("%.1fK词元/秒", speed/1000)
 	default:
-		return fmt.Sprintf("%.0fK/秒", speed/1000)
+		return fmt.Sprintf("%.0fK词元/秒", speed/1000)
 	}
 }
 

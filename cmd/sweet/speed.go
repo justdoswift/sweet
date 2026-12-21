@@ -155,18 +155,18 @@ func medianSpeed(samples []float64) (float64, bool) {
 }
 
 // formatTokenSpeed renders tokens per second compactly, keeping one decimal
-// under 100K and using whole K for larger values, as in 200K/秒.
+// under 100K and using whole K for larger values, as in 200K词元/秒.
 func formatTokenSpeed(speed float64) string {
 	if speed <= 0 {
 		return "--"
 	}
 	switch {
 	case speed < 999.5:
-		return fmt.Sprintf("%.0f/秒", speed)
+		return fmt.Sprintf("%.0f词元/秒", speed)
 	case speed < 99950:
-		return fmt.Sprintf("%.1fK/秒", speed/1000)
+		return fmt.Sprintf("%.1fK词元/秒", speed/1000)
 	default:
-		return fmt.Sprintf("%.0fK/秒", speed/1000)
+		return fmt.Sprintf("%.0fK词元/秒", speed/1000)
 	}
 }
 

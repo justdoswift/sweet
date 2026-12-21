@@ -14,11 +14,11 @@ func TestFormatTokenSpeedUsesCompactKiloAndChineseSeconds(t *testing.T) {
 		want  string
 	}{
 		{0, "--"},
-		{42.4, "42/秒"},
-		{999.4, "999/秒"},
-		{999.6, "1.0K/秒"},
-		{12345, "12.3K/秒"},
-		{200000, "200K/秒"},
+		{42.4, "42词元/秒"},
+		{999.4, "999词元/秒"},
+		{999.6, "1.0K词元/秒"},
+		{12345, "12.3K词元/秒"},
+		{200000, "200K词元/秒"},
 	} {
 		if got := formatTokenSpeed(tc.speed); got != tc.want {
 			t.Errorf("formatTokenSpeed(%v) = %q, want %q", tc.speed, got, tc.want)
@@ -62,12 +62,12 @@ func TestSpeedStyleHasFiveBandsAtExactBoundaries(t *testing.T) {
 
 func TestLatestSpeedBadgeUsesMostRecentValidRequest(t *testing.T) {
 	tui := &tui{stats: sessionStats{speedSamples: []float64{60, 120}}}
-	if label, style, ok := tui.speedBadge(); !ok || label != "120/秒" || style != speedStyle(120) {
-		t.Fatalf("speedBadge = %q/%q/%v, want latest 120/秒", label, style, ok)
+	if label, style, ok := tui.speedBadge(); !ok || label != "120词元/秒" || style != speedStyle(120) {
+		t.Fatalf("speedBadge = %q/%q/%v, want latest 120词元/秒", label, style, ok)
 	}
 	tui.stats.speedSamples = []float64{60, 200000}
-	if label, style, ok := tui.speedBadge(); !ok || label != "200K/秒" || style != speedStyle(200000) {
-		t.Fatalf("speedBadge = %q/%q/%v, want latest 200K/秒", label, style, ok)
+	if label, style, ok := tui.speedBadge(); !ok || label != "200K词元/秒" || style != speedStyle(200000) {
+		t.Fatalf("speedBadge = %q/%q/%v, want latest 200K词元/秒", label, style, ok)
 	}
 }
 
@@ -200,8 +200,8 @@ func TestBottomBorderShowsPercentageAndColoredSpeedWithoutContextWord(t *testing
 	}
 	frame := tui.frame()
 	bottom := boxRows(frame)[tui.height]
-	if !strings.Contains(bottom, "25% · 200K/秒") {
-		t.Fatalf("bottom border = %q, want 25%% · 200K/秒", bottom)
+	if !strings.Contains(bottom, "25% · 200K词元/秒") {
+		t.Fatalf("bottom border = %q, want 25%% · 200K词元/秒", bottom)
 	}
 	if strings.Contains(bottom, "Context") {
 		t.Fatalf("bottom border should not contain Context word: %q", bottom)
@@ -209,13 +209,13 @@ func TestBottomBorderShowsPercentageAndColoredSpeedWithoutContextWord(t *testing
 	// The median of 40, 200000 and 60 is 60 tok/s: orange, with the speed
 	// color kept fixed even when a Gexi palette is active.
 	tui.stats.speedSamples = []float64{40, 200000, 60}
-	if label, style, ok := tui.speedBadge(); !ok || label != "60/秒" || style != speedStyle(60) {
-		t.Fatalf("speedBadge = %q/%q/%v, want 60/秒 orange", label, style, ok)
+	if label, style, ok := tui.speedBadge(); !ok || label != "60词元/秒" || style != speedStyle(60) {
+		t.Fatalf("speedBadge = %q/%q/%v, want 60词元/秒 orange", label, style, ok)
 	}
 	tui.width = 100
 	tui.theme = themeColors{accent: "38;2;169;199;173", success: "38;2;153;189;155", warning: "38;2;211;187;139", danger: "38;2;213;144;144"}
 	frame = tui.frame()
-	if !strings.Contains(frame, "["+speedStyle(60)+"m60/秒[0m") {
+	if !strings.Contains(frame, "["+speedStyle(60)+"m60词元/秒[0m") {
 		t.Fatalf("frame lost fixed speed color under Gexi theme: %q", frame)
 	}
 	for _, w := range []int{24, 32, 40, 60, 100} {

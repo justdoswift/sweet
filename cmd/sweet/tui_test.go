@@ -982,7 +982,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	if tui.stats.steps != 1 || tui.stats.llmTime != 5*time.Second || tui.stats.ttftTime != time.Second {
 		t.Fatalf("after first step = %+v", tui.stats)
 	}
-	if got := decodeSpeed(tui.stats); got != "10.0/秒" {
+	if got := decodeSpeed(tui.stats); got != "10.0词元/秒" {
 		t.Errorf("speed after first step = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "bash", ToolCallID: "t1", Args: []byte(`{}`)})
@@ -998,7 +998,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	if tui.stats.steps != 2 || tui.stats.llmTime != 11*time.Second || tui.stats.toolTime != 3*time.Second || tui.stats.ttftSteps != 2 || tui.stats.ttftTime != 3*time.Second {
 		t.Fatalf("after second step = %+v", tui.stats)
 	}
-	if got := decodeSpeed(tui.stats); got != "12.5/秒" {
+	if got := decodeSpeed(tui.stats); got != "12.5词元/秒" {
 		t.Errorf("speed after second step = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
@@ -1008,7 +1008,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 			summary = it.text
 		}
 	}
-	if want := "本轮总耗时：14.0秒 · 模型 11.0秒 · 工具 3.0秒 · 首字延迟 1.5秒 · 输出速度 12.5/秒"; summary != want {
+	if want := "本轮总耗时：14.0秒 · 模型 11.0秒 · 工具 3.0秒 · 首字延迟 1.5秒 · 输出速度 12.5词元/秒"; summary != want {
 		t.Errorf("turn summary = %q, want %q", summary, want)
 	}
 	if tui.stats.totalTime != 14*time.Second {
@@ -1023,7 +1023,7 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	for _, l := range panel {
 		all += lineText(l) + "\n"
 	}
-	for _, want := range []string{"会话统计", "1 轮 · 2 步", "总耗时", "14.0秒", "模型耗时", "11.0秒", "工具耗时", "3.0秒", "首字延迟", "1.5秒", "输出速度", "12.5/秒"} {
+	for _, want := range []string{"会话统计", "1 轮 · 2 步", "总耗时", "14.0秒", "模型耗时", "11.0秒", "工具耗时", "3.0秒", "首字延迟", "1.5秒", "输出速度", "12.5词元/秒"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("stats panel missing %q in:\n%s", want, all)
 		}
