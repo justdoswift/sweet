@@ -22,7 +22,7 @@ const PROGRESS_GUIDANCE = [
 	"- Before starting a long-running command or subagent batch, say what you are about to run and why.",
 	"- If evidence contradicts your plan, say so and adjust instead of silently continuing down a wrong path.",
 	"- One update per tool batch is the right rhythm; skip narrating trivial single reads whose next step is obvious.",
-	"- Do not busy-wait with sleep or repeated polling: start long builds, tests, servers or benchmarks in the background with logs redirected to a file, do useful independent work meanwhile, and check the log once. Never sleep more than about 20 seconds in one tool call.",
+	"- Never wait for a long build, test, release, benchmark, FHT/Harbor job, or server with a sleep loop, `while kill -0`, `for i in $(seq ...)` polling, or a multi-minute `sleep` inside a tool call. Start it in the background with output redirected to a log (for example `nohup CMD > /tmp/NAME.log 2>&1 & echo $! > /tmp/NAME.pid`), return immediately, do useful independent work meanwhile, and inspect the log/process at most once when you actually need the result. Keep any explicit wait to at most about 20 seconds per tool call.",
 ].join("\n");
 
 const STOPPING_GUIDANCE = [

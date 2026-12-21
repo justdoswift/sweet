@@ -44,6 +44,10 @@ go test ./cmd/sweet ./sweet
 ./scripts/release.sh --upload       # 另外创建一个 draft GitHub release
 ```
 
+迭代时先跑相关包或定向测试（例如 `go test ./sweet -run TestName`、`go test ./cmd/sweet -run TestName`），全量 `go test ./...` 留到提交/发布前；复用默认 Go 构建缓存，不要每次测试都新建空 `GOCACHE`。
+
+`scripts/build.sh` 会按 Pi 版本、包/锁文件和构建脚本指纹复用 `build/<platform>/bin/pi`，Pi 未变化时跳过重编；需要强制重编时运行 `SWEET_REBUILD_PI=1 ./scripts/build.sh`。`scripts/release.sh` 只在真正发版时运行，普通测试无需重复构建归档或公证。
+
 版本号只有一个来源：`sweet/rpc.go` 里的 `Version`；`CHANGELOG.md` 顶部加同名 `## x.y.z` 小节。详见 `AGENTS.md`。
 
 ## 目录

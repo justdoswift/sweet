@@ -369,6 +369,7 @@ function bashTool() {
 		promptSnippet: "Run bash commands",
 		promptGuidelines: [
 			`bash stops a command after ${DEFAULT_TIMEOUT_S}s by default; start long-running services in the background and they keep running after the call returns.`,
+			`Never wait with multi-minute sleep or polling loops (sleep 250, while kill -0, for i in seq): start long builds/tests/benchmarks/FHT jobs with nohup CMD > /tmp/NAME.log 2>&1 & echo $! > /tmp/NAME.pid and check the log once later; keep explicit waits under about 20s per call.`,
 		],
 		parameters: bashSchema,
 		outputSchema: bashOutputSchema,

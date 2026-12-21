@@ -15,4 +15,6 @@ Sweet 是独立于 Gexi 的终端 coding agent，版本、发布、更新都只�
 
 - 用户数据隔离：测试一律把 `HOME`、`SWEET_INSTALL_ROOT`、`SWEET_BIN_DIR`、`SWEET_UPDATE_MANIFEST` 指到临时目录或本地 httptest，不能碰真实的 `~/.local/share/sweet`、`~/.local/bin`、`~/.pi` 配置；测试 Pi 时用临时 `PI_CODING_AGENT_DIR` 和 `SWEET_HARNESS_DIR`。
 - 修改 TUI 后先在本地验证，并让用户实际打开确认；不要在用户未同意时启动可见窗口或发布。
-- `scripts/build.sh` 会从本机 Pi 安装目录编译单二进制 `pi`，和 `sweet` 一起放进 `build/<platform>/bin`。
+- 迭代时优先跑相关包或定向测试（如 `go test ./sweet -run TestName`、`go test ./cmd/sweet -run TestName`）；只在提交或发布前跑全量 `go test ./...`。复用默认 Go 构建缓存，不要每次测试都新建空 `GOCACHE`。
+- `scripts/build.sh` 会从本机 Pi 安装目录编译单二进制 `pi`，和 `sweet` 一起放进 `build/<platform>/bin`；Pi 版本/文件指纹未变化时复用已有 `pi`，强制重编用 `SWEET_REBUILD_PI=1 ./scripts/build.sh`。
+- 不要为普通测试或每次小改动重复跑完整发布归档/公证流程；`scripts/release.sh` 只在真正发版时运行。
