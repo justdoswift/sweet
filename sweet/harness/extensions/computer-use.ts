@@ -3,6 +3,28 @@
 // and exposed through codemode so its tools stay out of the direct tool list
 // and are reached from scripts or tool search. A short usage section in the
 // system prompt saves the model from discovering the same calls every turn.
+import { accessSync, constants } from "node:fs";
+import { join } from "node:path";
+
+// cua-driver is an optional app; when it is not on the PATH Pi would start the
+// session with an MCP server that cannot launch and show an attention notice,
+// so leave the server and its prompt section out until it is installed.
+function cuaDriverOnPath(): boolean {
+	const raw = process.env.PATH || "";
+	const sep = process.platform === "win32" ? ";" : ":";
+	const name = process.platform === "win32" ? "cua-driver.exe" : "cua-driver";
+	for (const dir of raw.split(sep)) {
+		if (!dir) continue;
+		try {
+			accessSync(join(dir, name), constants.X_OK);
+			return true;
+		} catch {
+			// keep looking
+		}
+	}
+	return false;
+}
+
 const CUA_GUIDANCE = [
 	"Cua Driver controls the macOS desktop. The core tools are declared directly and should be called directly, not through codemode: mcp__cua_driver__list_windows, mcp__cua_driver__get_window_state, mcp__cua_driver__click, mcp__cua_driver__type_text, mcp__cua_driver__press_key, mcp__cua_driver__hotkey, mcp__cua_driver__set_value, mcp__cua_driver__scroll, mcp__cua_driver__drag, mcp__cua_driver__run_steps. The rest of the server lives in the codemode namespace mcp__cua_driver (tools.mcp__cua_driver__<tool>(args)).",
 	"- Find windows: list_windows({ app?, pid?, on_screen_only? }) returns { windows: [{ window_id, pid, app_name, title, bounds }] }.",
@@ -13,6 +35,7 @@ const CUA_GUIDANCE = [
 ].join("\n");
 
 export default function (pi: any) {
+	if (!cuaDriverOnPath()) return;
 	if (typeof pi?.on === "function") {
 		try {
 			pi.on("before_agent_start", (event: any) => {
