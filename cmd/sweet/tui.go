@@ -173,6 +173,7 @@ type modelPicker struct {
 // modelled on dsh's session statistics dialog.
 type sessionStats struct {
 	turns        int
+	totalTime    time.Duration // wall time from prompt to settle across completed turns
 	steps        int
 	llmTime      time.Duration
 	toolTime     time.Duration
@@ -2271,10 +2272,24 @@ func (t *tui) onEvent(ev sweet.Record) {
 	case "agent_settled":
 		reportGexiEvent("turn.end", t.lastAnswer, t.sessionID)
 		t.lastAnswer = ""
-		if d := diffStats(t.stats, t.turnBase); d.steps > 0 || d.llmTime > 0 || d.toolTime > 0 {
+		now := t.clockNow()
+		d := diffStats(t.stats, t.turnBase)
+		if d.steps > 0 || d.llmTime > 0 || d.toolTime > 0 {
+			total := time.Duration(0)
+			if !t.thinkStarted.IsZero() {
+				if span := now.Sub(t.thinkStarted); span > 0 {
+					total = span
+				}
+			}
+			if total == 0 {
+				total = d.llmTime + d.toolTime
+			}
+			t.stats.totalTime += total
+			d.totalTime = total
 			t.trace.note("turn_end", map[string]any{
 				"turns":           d.turns,
 				"steps":           d.steps,
+				"total_ms":        d.totalTime.Milliseconds(),
 				"llm_ms":          d.llmTime.Milliseconds(),
 				"tool_ms":         d.toolTime.Milliseconds(),
 				"setup_ms":        d.setupTime.Milliseconds(),
@@ -2369,6 +2384,7 @@ func (t *tui) finishLLMStep(usage *sweet.Usage, recordSpeed bool) {
 func diffStats(a, b sessionStats) sessionStats {
 	return sessionStats{
 		turns:        a.turns - b.turns,
+		totalTime:    a.totalTime - b.totalTime,
 		steps:        a.steps - b.steps,
 		llmTime:      a.llmTime - b.llmTime,
 		toolTime:     a.toolTime - b.toolTime,
@@ -2415,8 +2431,13 @@ func firstTokenAvg(s sessionStats) string {
 	return formatStatDuration(s.ttftTime / time.Duration(s.ttftSteps))
 }
 
-// turnSummary is the compact one-line timing note added after a turn settles.
+// turnSummary is the compact timing note added after a turn settles. It
+// leads with the wall-clock total so the per-stage sums are not mistaken for it.
 func turnSummary(s sessionStats) string {
+	prefix := "本轮用时："
+	if s.totalTime > 0 {
+		prefix = "本轮总耗时：" + formatStatDuration(s.totalTime) + " · "
+	}
 	parts := []string{"模型 " + formatStatDuration(s.llmTime)}
 	if s.toolTime > 0 {
 		parts = append(parts, "工具 "+formatStatDuration(s.toolTime))
@@ -2430,7 +2451,7 @@ func turnSummary(s sessionStats) string {
 	if sp := decodeSpeed(s); sp != "—" {
 		parts = append(parts, "输出速度 "+sp)
 	}
-	return "本轮用时：" + strings.Join(parts, " · ")
+	return prefix + strings.Join(parts, " · ")
 }
 
 // setupStat is the stats-panel value for install/download setup time.
@@ -3658,6 +3679,7 @@ func (t *tui) statsLines(w int) []sweet.Line {
 	s := t.stats
 	rows := [][2]string{
 		{"轮次", fmt.Sprintf("%d 轮 · %d 步", s.turns, s.steps)},
+		{"总耗时", formatStatDuration(s.totalTime)},
 		{"模型耗时", formatStatDuration(s.llmTime)},
 		{"工具耗时", formatStatDuration(s.toolTime)},
 		{"环境准备", setupStat(s)},

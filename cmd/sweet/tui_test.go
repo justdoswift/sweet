@@ -1008,8 +1008,11 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 			summary = it.text
 		}
 	}
-	if want := "本轮用时：模型 11.0秒 · 工具 3.0秒 · 首字延迟 1.5秒 · 输出速度 12.5/秒"; summary != want {
+	if want := "本轮总耗时：14.0秒 · 模型 11.0秒 · 工具 3.0秒 · 首字延迟 1.5秒 · 输出速度 12.5/秒"; summary != want {
 		t.Errorf("turn summary = %q, want %q", summary, want)
+	}
+	if tui.stats.totalTime != 14*time.Second {
+		t.Errorf("session total time = %v, want 14s", tui.stats.totalTime)
 	}
 	tui.statsOpen = true
 	panel := tui.statsLines(80)
@@ -1020,10 +1023,32 @@ func TestSessionStatsMatchDshAccounting(t *testing.T) {
 	for _, l := range panel {
 		all += lineText(l) + "\n"
 	}
-	for _, want := range []string{"会话统计", "1 轮 · 2 步", "模型耗时", "11.0秒", "工具耗时", "3.0秒", "首字延迟", "1.5秒", "输出速度", "12.5/秒"} {
+	for _, want := range []string{"会话统计", "1 轮 · 2 步", "总耗时", "14.0秒", "模型耗时", "11.0秒", "工具耗时", "3.0秒", "首字延迟", "1.5秒", "输出速度", "12.5/秒"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("stats panel missing %q in:\n%s", want, all)
 		}
+	}
+}
+
+func TestTurnTotalUsesWallClockNotStageSum(t *testing.T) {
+	base := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	now := base.Add(10 * time.Second)
+	tui := &tui{width: 100, streamIdx: -1, thinkIdx: -1, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
+	tui.busy = true
+	tui.thinkStarted = base
+	tui.stats = sessionStats{turns: 1, steps: 2, llmTime: 4 * time.Second, toolTime: 8 * time.Second}
+	tui.onEvent(sweet.Record{Type: "agent_settled"})
+	if tui.stats.totalTime != 10*time.Second {
+		t.Fatalf("total time = %v, want wall-clock 10s rather than llm+tool 12s", tui.stats.totalTime)
+	}
+	var summary string
+	for _, it := range tui.items {
+		if it.kind == itemNote {
+			summary = it.text
+		}
+	}
+	if !strings.HasPrefix(summary, "本轮总耗时：10.0秒 · ") {
+		t.Fatalf("turn summary = %q, want wall-clock total first", summary)
 	}
 }
 
