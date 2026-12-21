@@ -393,8 +393,14 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	defer ticker.Stop()
 	shimmer := time.NewTicker(shimmerFrameInterval)
 	defer shimmer.Stop()
+	pace := newFramePace(frameInterval)
+	defer pace.stop()
 
 	for !t.quit {
+		// Interactive and lifecycle events paint immediately; streamed deltas
+		// only mark the frame as due so they coalesce into one paint per frame.
+		immediate := true
+		frameDue := false
 		select {
 		case k, ok := <-keys:
 			if !ok {
@@ -404,6 +410,9 @@ func runTUI(client *sweet.Client, fusion bool) int {
 			t.onKey(k)
 		case ev := <-client.Events():
 			t.onEvent(ev)
+			if ev.Type == "message_update" || ev.Type == "tool_execution_update" {
+				immediate = false
+			}
 		case r := <-t.responses:
 			t.onResponse(r)
 		case <-winch:
@@ -418,6 +427,8 @@ func runTUI(client *sweet.Client, fusion bool) int {
 			if !t.shimmerActive() {
 				continue
 			}
+		case <-pace.due():
+			frameDue = pace.ready(time.Now())
 		case <-ticker.C:
 			themeChanged := t.refreshTheme()
 			settingsChanged := t.refreshSettingsFile()
@@ -430,7 +441,9 @@ func runTUI(client *sweet.Client, fusion bool) int {
 			t.quit = true
 		}
 		if !t.quit {
-			t.draw()
+			if frameDue || pace.shouldDraw(time.Now(), immediate) {
+				t.draw()
+			}
 		}
 	}
 	reportGexiEvent("session.end", "", t.sessionID)
@@ -2743,8 +2756,12 @@ func (t *tui) runningToolStatus() string {
 func (it *item) render(width int, expandTools bool) []sweet.Line {
 	switch it.kind {
 	case itemUser:
-		bar := []sweet.Span{{Text: "│ ", Style: "36"}}
-		return sweet.WrapText(it.text, bar, bar, width, "")
+		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
+			bar := []sweet.Span{{Text: "│ ", Style: "36"}}
+			it.lines = sweet.WrapText(it.text, bar, bar, width, "")
+			it.cacheW, it.cacheFor = width, it.text
+		}
+		return it.lines
 	case itemAssistant:
 		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
 			it.lines = sweet.RenderMarkdown(it.text, width)
@@ -2752,11 +2769,16 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		}
 		return it.lines
 	case itemThinking:
-		label := "思考中…"
-		if it.thinkingTokens > 0 {
-			label = "思考中 " + formatCount(it.thinkingTokens) + " 词元"
+		key := "thinking:" + formatCount(it.thinkingTokens)
+		if it.lines == nil || it.cacheW != width || it.cacheFor != key {
+			label := "思考中…"
+			if it.thinkingTokens > 0 {
+				label = "思考中 " + formatCount(it.thinkingTokens) + " 词元"
+			}
+			it.lines = sweet.WrapText(label, []sweet.Span{{Text: "✻ ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
+			it.cacheW, it.cacheFor = width, key
 		}
-		return sweet.WrapText(label, []sweet.Span{{Text: "✻ ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
+		return it.lines
 	case itemToolGroup:
 		if len(it.tools) == 0 {
 			return nil
@@ -2808,7 +2830,11 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		}
 		return out
 	case itemNote:
-		return sweet.WrapText(it.text, []sweet.Span{{Text: "· ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
+		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
+			it.lines = sweet.WrapText(it.text, []sweet.Span{{Text: "· ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
+			it.cacheW, it.cacheFor = width, it.text
+		}
+		return it.lines
 	}
 	return nil
 }

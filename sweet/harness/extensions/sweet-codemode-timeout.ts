@@ -191,8 +191,9 @@ function hasCodeWord(text: string, word: string): boolean {
 // containing things like "value=DOLLAR-BRACE" would otherwise be evaluated by
 // JS and fail with ReferenceError before any tool runs.
 function repairLiteralTemplateInterpolations(code: string): string | null {
-	const n = code.length;
 	const tick = String.fromCharCode(96);
+	if (!code.includes("$" + "{") || !code.includes(tick)) return null;
+	const n = code.length;
 	const skeleton = new Array<string>(n);
 	for (let i = 0; i < n; i++) skeleton[i] = code[i] === "\n" || code[i] === "\r" ? code[i] : " ";
 	const occurrences: { start: number; end: number; ident: string }[] = [];
@@ -449,7 +450,11 @@ export default function (pi: any) {
 				input.code = timedCode;
 			} else {
 				const wrappedCode = wrapCodemodeRuntime(timedCode, outerTimeoutMs);
-				input.code = checkCodemodeSyntax(wrappedCode) === null ? wrappedCode : timedCode;
+				// Wrapping can only break parsing for module-only forms (import/export)
+				// or a leading shebang; every other script that parsed before stays
+				// valid inside the wrapper, so skip the second full parse for it.
+				const needsWrappedCheck = /\b(?:import|export)\b/.test(timedCode) || timedCode.startsWith("#!");
+				input.code = !needsWrappedCheck || checkCodemodeSyntax(wrappedCode) === null ? wrappedCode : timedCode;
 			}
 		});
 	} catch {
