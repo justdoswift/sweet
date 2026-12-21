@@ -92,6 +92,48 @@ func TestRenderMarkdownColorHighlights(t *testing.T) {
 	}
 }
 
+func TestRenderMarkdownInlineCodeClassifiesTypes(t *testing.T) {
+	cases := []struct {
+		code  string
+		style string
+	}{
+		{"cmd/sweet/tui.go", syntaxStyleInlinePath},
+		{"CHANGELOG.md", syntaxStyleInlinePath},
+		{"~/Desktop/images/a-b.png", syntaxStyleInlinePath},
+		{"go test ./...", syntaxStyleInlineCommand},
+		{"git status --short", syntaxStyleInlineCommand},
+		{"Ctrl+T", syntaxStyleInlineCommand},
+		{"⌘⇧O", syntaxStyleInlineCommand},
+		{"0.0.46", syntaxStyleInlineVersion},
+		{"v0.0.46-beta.1", syntaxStyleInlineVersion},
+		{"a96e361", syntaxStyleInlineVersion},
+		{"https://example.com/a", syntaxStyleLink},
+		{"formatTokenSpeed", syntaxStyleInlineCode},
+		{"main", syntaxStyleInlineCode},
+		{"词元/秒", syntaxStyleInlineCode},
+		{"226/秒", syntaxStyleInlineCode},
+	}
+	for _, tc := range cases {
+		if got := inlineCodeStyle(tc.code); got != tc.style {
+			t.Errorf("inlineCodeStyle(%q) = %q, want %q", tc.code, got, tc.style)
+		}
+	}
+
+	src := "看 `cmd/sweet/tui.go`、`0.0.46`、`Ctrl+T`、`go test ./...` 和 `main`。"
+	lines := RenderMarkdown(src, 200)
+	for _, check := range []struct{ text, style string }{
+		{"cmd/sweet/tui.go", syntaxStyleInlinePath},
+		{"0.0.46", syntaxStyleInlineVersion},
+		{"Ctrl+T", syntaxStyleInlineCommand},
+		{"go test ./...", syntaxStyleInlineCommand},
+		{"main", syntaxStyleInlineCode},
+	} {
+		if !hasSpan(lines, check.text, check.style) {
+			t.Errorf("missing inline code span %q style %q in %+v", check.text, check.style, lines)
+		}
+	}
+}
+
 func TestRenderMarkdownSyntaxHighlighting(t *testing.T) {
 	src := "```go\nfunc climb(n int) string {\n\t// comment\n\tx := 42\n\treturn \"ok\"\n}\n```"
 	lines := RenderMarkdown(src, 100)

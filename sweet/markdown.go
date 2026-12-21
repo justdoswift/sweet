@@ -548,7 +548,8 @@ func nodeSpans(n ast.Node, src []byte, style string) []Span {
 	case *ast.String:
 		return []Span{{Text: string(t.Value), Style: style}}
 	case *ast.CodeSpan:
-		return []Span{{Text: textOf(n, src), Style: syntaxStyleInlineCode}}
+		code := textOf(n, src)
+		return []Span{{Text: code, Style: inlineCodeStyle(code)}}
 	case *ast.Emphasis:
 		if t.Level >= 2 {
 			return inlineSpans(t, src, withStyle(style, "1"))
