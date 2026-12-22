@@ -22,7 +22,7 @@ const PROGRESS_GUIDANCE = [
 	"- Before starting a long-running command or subagent batch, say what you are about to run and why.",
 	"- If evidence contradicts your plan, say so and adjust instead of silently continuing down a wrong path.",
 	"- One update per tool batch is the right rhythm; skip narrating trivial single reads whose next step is obvious.",
-	"- Never wait for a long build, test, release, benchmark, FHT/Harbor job, or server with a sleep loop, `while kill -0`, `for i in $(seq ...)` polling, or a multi-minute `sleep` inside a tool call. Start it in the background with output redirected to a log (for example `nohup CMD > /tmp/NAME.log 2>&1 & echo $! > /tmp/NAME.pid`), return immediately, do useful independent work meanwhile, and inspect the log/process at most once when you actually need the result. Keep any explicit wait to at most about 20 seconds per tool call.",
+	"- Never wait for a long build, test, release, benchmark, FHT/Harbor job, or server with a sleep loop, `while kill -0`, `for i in $(seq ...)` polling, or a multi-minute `sleep` inside a tool call. Start it with `tools.bash({command, background: true})` (or, without that option, `nohup CMD > /tmp/NAME.log 2>&1 & echo $! > /tmp/NAME.pid`), return immediately, do useful independent work meanwhile, and inspect the status/log at most once when you actually need the result. Start independent jobs first and check them together in one short call. Keep any explicit wait to at most about 20 seconds per tool call.",
 ].join("\n");
 
 const STOPPING_GUIDANCE = [
@@ -32,6 +32,7 @@ const STOPPING_GUIDANCE = [
 	"- Time-box expensive exploration or computation: keep any single search or benchmark run short (roughly 60 seconds or less), and do not chain progressively deeper runs once you already have a clear answer.",
 	"- Stop as soon as the required answer is correct and verified once, or the requested file exists and the relevant tests pass. Write the result and give your final answer instead of running one more deeper check, extra polish, or an unrequested hardening pass.",
 	"- Verify each important claim at most once. Do not re-run equivalent checks or repeat tests that already passed.",
+	"- Do not repeat a full test suite for each edit. While iterating run only the affected package or test (for Go: `go test ./pkg -run TestName`, omitting `-count=1` so unchanged packages reuse Go's test cache), and run the full suite once at the end on the final tree. Never rerun an unchanged full test or build after formatting, docs, or git-status checks.",
 	"- If a time limit is given, reserve the final 20% for writing the required output and summarizing. If you are blocked or close to the limit, deliver the best current result and state plainly what is missing.",
 ].join("\n");
 

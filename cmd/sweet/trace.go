@@ -56,6 +56,8 @@ type sessionTrace struct {
 	taskPrompt     string
 	requestStartMs int64
 	turnStartMs    int64
+	retryActive    bool
+	pendingRetry   []tracePendingRetry
 	taskCalls      int
 	taskFailures   int
 	interruptions  int

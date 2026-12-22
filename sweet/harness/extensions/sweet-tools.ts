@@ -6,9 +6,11 @@
  *
  *   bash   default timeout, stated in the tool description and in the result; on timeout only the
  *          foreground command is stopped, background jobs (`cmd &`, nohup, setsid, daemons) keep
- *          running; output goes to a file, so a chatty background job can neither block the call nor
- *          die of SIGPIPE; long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the
- *          full output saved and a `sed -n` hint; carriage-return progress bars are collapsed.
+ *          running; `background: true` starts a long command detached and returns its pid, log
+ *          and status files immediately; output goes to a file, so a chatty background job can
+ *          neither block the call nor die of SIGPIPE; long output keeps 1/3 head + 2/3 tail, cut on
+ *          line boundaries, with the full output saved and a `sed -n` hint; carriage-return
+ *          progress bars are collapsed.
  *   read   Pi's read, but an image result names its file.
  *   edit   Pi's multi-edit, but the result shows the changed lines (no bare "success").
  *   write  Pi's write, but the result says what was written.
@@ -275,6 +277,62 @@ interface ShellRun {
 	outputFile: string;
 }
 
+const BACKGROUND_WRAPPER = '__sweet_bg_cmd="$1"; __sweet_bg_status="$2"; shift 2; set --\n( eval "$__sweet_bg_cmd" )\n__sweet_bg_rc=$?\nprintf "%s\\n" "$__sweet_bg_rc" > "$__sweet_bg_status"\nexit "$__sweet_bg_rc"';
+
+interface ShellBackground {
+	pid: number;
+	logFile: string;
+	statusFile: string;
+}
+
+/** Start a command detached; its output and exit code land in files the caller can check once later. */
+async function startShellBackground(command: string, cwd: string): Promise<ShellBackground> {
+	mkdirSync(OUTPUT_DIR, { recursive: true });
+	const base = `bg-${process.pid}-${++runCounter}`;
+	const logFile = join(OUTPUT_DIR, `${base}.log`);
+	const statusFile = join(OUTPUT_DIR, `${base}.status`);
+	const fd = openSync(logFile, "w");
+	let child: ReturnType<typeof spawn>;
+	try {
+		// The subshell turns an explicit exit in the command into a captured
+		// status instead of skipping the status file; positional args carry
+		// the command and status path so neither needs shell quoting. The
+		// wrapper clears them so the command sees the same $0/$@ as bash -c.
+		child = spawn("bash", ["-c", BACKGROUND_WRAPPER, "bash", command, statusFile], {
+			cwd,
+			detached: true,
+			stdio: ["ignore", fd, fd],
+			env: process.env,
+		});
+	} catch (err) {
+		try { unlinkSync(logFile); } catch {}
+		throw err;
+	} finally {
+		closeSync(fd);
+	}
+	try {
+		await new Promise<void>((resolve, reject) => {
+			child.once("error", reject);
+			child.once("spawn", () => resolve());
+		});
+	} catch (err) {
+		try { unlinkSync(logFile); } catch {}
+		try { unlinkSync(statusFile); } catch {}
+		throw err;
+	}
+	child.on("error", () => {});
+	child.unref();
+	return { pid: child.pid as number, logFile, statusFile };
+}
+
+function backgroundExitCode(statusFile: string): number | undefined {
+	try {
+		const raw = readFileSync(statusFile, "utf8").trim();
+		if (/^\d+$/.test(raw)) return Number(raw);
+	} catch {}
+	return undefined;
+}
+
 async function runShell(command: string, cwd: string, timeoutS: number, abort?: AbortSignal): Promise<ShellRun> {
 	mkdirSync(OUTPUT_DIR, { recursive: true });
 	const outputFile = join(OUTPUT_DIR, `run-${process.pid}-${++runCounter}.log`);
@@ -347,38 +405,50 @@ function formatSeconds(s: number): string {
 
 const bashSchema = Type.Object({
 	command: Type.String({ description: "Bash command to run" }),
-	timeout: Type.Optional(Type.Number({ description: `Seconds before the command is stopped (default ${DEFAULT_TIMEOUT_S})` })),
+	timeout: Type.Optional(Type.Number({ description: `Seconds before a foreground command is stopped (default ${DEFAULT_TIMEOUT_S}); ignored with background: true` })),
+	background: Type.Optional(Type.Boolean({ description: "Start detached and return immediately with pid, log_path and status_path instead of waiting for completion" })),
 });
 
 // Keep Pi's codemode output shape (r.output, r.exit_code, ...) while using
-// Sweet's tool layer's process and output handling underneath.
+// Sweet's tool layer's process and output handling underneath. Background
+// starts omit exit_code until status_path contains the final code.
 const bashOutputSchema = Type.Object({
 	output: Type.String({ description: "Combined stdout and stderr" }),
 	truncated: Type.Boolean(),
 	full_output_path: Type.Optional(Type.String()),
-	exit_code: Type.Number(),
+	exit_code: Type.Optional(Type.Number()),
 	wall_time_seconds: Type.Number(),
 	timed_out: Type.Optional(Type.Boolean()),
+	background: Type.Optional(Type.Boolean()),
+	pid: Type.Optional(Type.Number()),
+	log_path: Type.Optional(Type.String()),
+	status_path: Type.Optional(Type.String()),
+	running: Type.Optional(Type.Boolean()),
 });
 
 function bashTool() {
 	return {
 		name: "bash",
 		label: "bash",
-		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. Stopped after ${DEFAULT_TIMEOUT_S}s unless timeout is set; background jobs (cmd > log 2>&1 &) keep running. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
+		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. Stopped after ${DEFAULT_TIMEOUT_S}s unless timeout is set; background jobs (cmd > log 2>&1 &) keep running. Set background: true to start a long-running command detached and return immediately with pid, log_path and status_path instead of waiting. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
 		promptSnippet: "Run bash commands",
 		promptGuidelines: [
-			`bash stops a command after ${DEFAULT_TIMEOUT_S}s by default; start long-running services in the background and they keep running after the call returns.`,
-			`Never wait with multi-minute sleep or polling loops (sleep 250, while kill -0, for i in seq): start long builds/tests/benchmarks/FHT jobs with nohup CMD > /tmp/NAME.log 2>&1 & echo $! > /tmp/NAME.pid and check the log once later; keep explicit waits under about 20s per call.`,
+			`bash stops a foreground command after ${DEFAULT_TIMEOUT_S}s by default; start long-running services in the background and they keep running after the call returns.`,
+			`Use tools.bash({command, background: true}) for commands that may take more than about 20s (builds, tests, releases, CI/Jenkins waits). It returns pid, log_path and status_path immediately. Do other independent work, then check each job at most once in a single short bash call (cat status_path; tail log_path); start all independent jobs first and check them together. Never wait with multi-minute sleep or polling loops (sleep 250, while kill -0, for i in $(seq ...)): do not wrap long commands in for/while sleep polling loops. Keep any explicit foreground wait under about 20s per call (sleep <= 20); if a loop is unavoidable, use an interval of at least 20s and one bounded pass rather than rapid polling.`,
+			`When iterating on edits, run only the affected tests/packages and keep caches enabled (for Go omit -count=1 while iterating); run the full suite once at the end on the final tree. Never rerun an unchanged full test or build after formatting, docs, or git-status checks.`,
 		],
 		parameters: bashSchema,
 		outputSchema: bashOutputSchema,
 		prepareArguments: (args: unknown) => {
-			const out = alias(args, { cmd: "command", script: "command", timeout_seconds: "timeout", timeoutSeconds: "timeout", timeout_sec: "timeout" }) as Record<string, unknown>;
+			const out = alias(args, { cmd: "command", script: "command", timeout_seconds: "timeout", timeoutSeconds: "timeout", timeout_sec: "timeout", run_in_background: "background", runInBackground: "background", detached: "background" }) as Record<string, unknown>;
 			if (out && typeof out.timeout === "string" && /^\d+(\.\d+)?$/.test(out.timeout)) out.timeout = Number(out.timeout);
-			return requireArgs("bash", out, { command: "string", timeout: "seconds" }, ["command"]);
+			if (out && typeof out.background === "string") {
+				if (out.background === "true") out.background = true;
+				else if (out.background === "false") out.background = false;
+			}
+			return requireArgs("bash", out, { command: "string", timeout: "seconds", background: "boolean" }, ["command"]);
 		},
-		async execute(_id: string, params: { command: string; timeout?: number }, abort: AbortSignal | undefined, _onUpdate: unknown, ctx: { cwd?: string } | undefined) {
+		async execute(_id: string, params: { command: string; timeout?: number; background?: boolean }, abort: AbortSignal | undefined, _onUpdate: unknown, ctx: { cwd?: string } | undefined) {
 			const requested = params.timeout;
 			if (requested !== undefined && (!Number.isFinite(requested) || requested <= 0)) {
 				throw new Error(`Invalid timeout ${requested}: give a positive number of seconds (default ${DEFAULT_TIMEOUT_S}, max ${MAX_TIMEOUT_S}).`);
@@ -412,6 +482,38 @@ function bashTool() {
 					}
 				}
 			}
+			if (params.background === true) {
+				if (budget && setup) {
+					return budgetBlocked(
+						`Setup commands cannot run in the background while a time budget is active; run this install or download in the foreground so the setup budget applies.`,
+						{ budgetRemainingSec: Math.round(budget.remaining), setupSeconds: Math.round(setupSeconds), setupFailures },
+					);
+				}
+				const startedAt = Date.now();
+				const bg = await startShellBackground(params.command, cwd);
+				const exitCode = backgroundExitCode(bg.statusFile);
+				const running = exitCode === undefined;
+				const logLine = `log: ${bg.logFile}`;
+				const statusLine = `status: ${bg.statusFile}`;
+				const text = running
+					? `[background] started pid ${bg.pid}; running detached. ${logLine}; ${statusLine}. Continue other work, then check once later: cat status_path for the exit code and tail log_path for output. Do not poll with a sleep loop.`
+					: `[background] finished pid ${bg.pid}; exit code ${exitCode}. ${logLine}; ${statusLine}.`;
+				return {
+					content: [{ type: "text" as const, text }],
+					details: { background: true, pid: bg.pid, running, exitCode, logPath: bg.logFile, statusPath: bg.statusFile },
+					structuredContent: {
+						output: "",
+						truncated: false,
+						wall_time_seconds: Math.round((Date.now() - startedAt) * 10) / 10,
+						background: true,
+						pid: bg.pid,
+						log_path: bg.logFile,
+						status_path: bg.statusFile,
+						running,
+						...(running ? {} : { exit_code: exitCode! }),
+					},
+				};
+			}
 			const run = await runShell(params.command, cwd, timeoutS, abort);
 			if (budget && setup) {
 				setupSeconds += run.seconds;
@@ -436,7 +538,7 @@ function bashTool() {
 				notes.push(
 					budgetNote
 						? `[timed out after ${formatSeconds(timeoutS)}: the time budget capped this command; do not retry with a larger timeout. Use current evidence and write the required output or answer.]`
-						: `[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or in the background (nohup CMD > /tmp/NAME.log 2>&1 &) and check the log.]`,
+						: `[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or start it detached with background: true (or nohup CMD > /tmp/NAME.log 2>&1 &) and check status/log once later.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
 			if (budgetNote && !run.timedOut) notes.push(budgetNote);
@@ -560,6 +662,50 @@ function formatLineSnippet(lines: string[], first: number, last: number, maxLine
 	return out.join("\n");
 }
 
+function leadingWhitespaceText(line: string): string {
+	return /^[ \t]*/.exec(line)?.[0] ?? "";
+}
+
+function describeWhitespaceCount(text: string): string {
+	if (text === "") return "none";
+	const tabs = (text.match(/\t/g) ?? []).length;
+	const spaces = (text.match(/ /g) ?? []).length;
+	const parts: string[] = [];
+	if (tabs > 0) parts.push(`${tabs} tab${tabs === 1 ? "" : "s"}`);
+	if (spaces > 0) parts.push(`${spaces} space${spaces === 1 ? "" : "s"}`);
+	return parts.join(" + ");
+}
+
+function visibleLinePart(line: string, around: number, radius = 64): string {
+	const from = Math.max(0, around - radius);
+	const to = Math.min(line.length, around + radius);
+	return (from > 0 ? "…" : "") + JSON.stringify(line.slice(from, to)) + (to < line.length ? "…" : "");
+}
+
+// describeEditLineMismatch names the first differing character and shows
+// escapes/whitespace visibly, so indent and quoting mistakes are explicit.
+function describeEditLineMismatch(expected: string, actual: string, oldLine: number, fileLine: number): string {
+	if (expected === actual) return "";
+	const label = `oldText line ${oldLine} vs file line ${fileLine}`;
+	const expectedLeading = leadingWhitespaceText(expected);
+	const actualLeading = leadingWhitespaceText(actual);
+	if (expected.slice(expectedLeading.length) === actual.slice(actualLeading.length)) {
+		return `  ${label}: leading whitespace differs (oldText: ${describeWhitespaceCount(expectedLeading)}; file: ${describeWhitespaceCount(actualLeading)}). Use the file line exactly.`;
+	}
+	if (expected.trimEnd() === actual.trimEnd()) {
+		return `  ${label}: trailing whitespace differs (oldText ${expected.length} chars, file ${actual.length} chars).`;
+	}
+	let column = 0;
+	while (column < expected.length && column < actual.length && expected[column] === actual[column]) column++;
+	const expAt = expected[column] === undefined ? "<end of line>" : JSON.stringify(expected[column]);
+	const actAt = actual[column] === undefined ? "<end of line>" : JSON.stringify(actual[column]);
+	return [
+		`  ${label}: first difference at column ${column + 1} (oldText has ${expAt}, file has ${actAt}).`,
+		`    oldText: ${visibleLinePart(expected, column)}`,
+		`    file:    ${visibleLinePart(actual, column)}`,
+	].join("\n");
+}
+
 // editFailureHint turns a match failure into a compact, actionable hint:
 // which edits[i] failed, the nearest real lines, or every duplicate location.
 // It only runs on the error path and never changes the file or the edit.
@@ -580,7 +726,9 @@ function editFailureHint(cwd: string, filePath: unknown, edits: any[], message: 
 	if (match || message.includes("Could not find the exact text")) {
 		const index = match ? Number(match[1]) : 0;
 		const oldText = editText(index).replace(/\r\n?/g, "\n");
-		const wanted = oldText.split("\n").find((line) => line.trim() !== "") ?? "";
+		const oldLines = oldText.split("\n");
+		const firstOldLine = oldLines.findIndex((line) => line.trim() !== "");
+		const wanted = firstOldLine >= 0 ? oldLines[firstOldLine] : "";
 		if (!wanted) return `\n[edit hint] edits[${index}] was not found. Provide a non-empty exact oldText. ${noWrite}`;
 		const scored: { line: number; score: number }[] = [];
 		for (let i = 0; i < lines.length; i++) {
@@ -588,18 +736,36 @@ function editFailureHint(cwd: string, filePath: unknown, edits: any[], message: 
 			if (score >= 0.2) scored.push({ line: i, score });
 		}
 		if (scored.length === 0) {
-			return `\n[edit hint] edits[${index}] was not found in ${String(filePath ?? "")}. Re-read the intended lines; oldText must match the current file exactly. ${noWrite}`;
+			return `\n[edit hint] edits[${index}] was not found in ${String(filePath ?? "")}. Re-read the intended lines with tools.read; oldText must match the current file exactly. ${noWrite}`;
 		}
-		scored.sort((a, b) => b.score - a.score);
-		const bestScore = scored[0].score;
+		scored.sort((a, b) => b.score - a.score || a.line - b.line);
+		const best = scored[0];
+		const bestScore = best.score;
 		const candidates = scored.filter((item) => item.score >= bestScore - 0.08).slice(0, 3).sort((a, b) => a.line - b.line);
-		const oldLines = Math.max(1, oldText.split("\n").length);
+		const maxSnippetLines = Math.min(Math.max(1, oldLines.length), 4);
 		const blocks = candidates.map((item) => {
 			const first = Math.max(1, item.line);
-			const last = item.line + 1 + Math.min(Math.max(1, oldLines), 4);
-			return `  line ${item.line + 1} (${Math.round(item.score * 100)}% line match):\n${formatLineSnippet(lines, first, last, 6)}`;
+			const last = item.line + 1 + maxSnippetLines;
+			const scoreLabel = item.score >= 0.999 && lines[item.line] !== wanted
+				? "100% text match; whitespace/case differs"
+				: `${Math.round(item.score * 100)}% line match`;
+			return `  line ${item.line + 1} (${scoreLabel}):\n${formatLineSnippet(lines, first, last, 6)}`;
 		}).join("\n");
-		return `\n[edit hint] edits[${index}] was not found in ${String(filePath ?? "")}. Closest actual lines (line numbers in the current file):\n${blocks}\nRe-read these lines and copy an exact oldText with enough surrounding context. ${noWrite}`;
+		let mismatch = "";
+		const fileBase = best.line - firstOldLine;
+		for (let i = Math.max(0, firstOldLine); i < oldLines.length; i++) {
+			const fileIndex = fileBase + i;
+			if (fileIndex < 0 || fileIndex >= lines.length) {
+				mismatch = `  oldText line ${i + 1} is past the end of the file (${lines.length} lines).`;
+				break;
+			}
+			mismatch = describeEditLineMismatch(oldLines[i], lines[fileIndex], i + 1, fileIndex + 1);
+			if (mismatch) break;
+		}
+		const readOffset = Math.max(1, best.line - 1);
+		const readLimit = Math.min(200, Math.max(1, oldLines.length + 4));
+		const mismatchBlock = mismatch ? `\nLikely mismatch:\n${mismatch}\nRe-read this range with tools.read({path: ${JSON.stringify(String(filePath ?? ""))}, offset: ${readOffset}, limit: ${readLimit}}), then copy oldText exactly from the current file (including indentation and JS/string escaping).` : `\nRe-read this range with tools.read({path: ${JSON.stringify(String(filePath ?? ""))}, offset: ${readOffset}, limit: ${readLimit}}) and copy oldText exactly with enough surrounding context.`;
+		return `\n[edit hint] edits[${index}] was not found in ${String(filePath ?? "")}. Closest actual lines (line numbers in the current file):\n${blocks}${mismatchBlock} ${noWrite}`;
 	}
 
 	match = message.match(/Found (\d+) occurrences of edits\[(\d+)\]/);
@@ -615,6 +781,11 @@ function editFailureHint(cwd: string, filePath: unknown, edits: any[], message: 
 		return `\n[edit hint] edits[${index}] matches ${count} places${lineList ? " (" + lineList + extra + ")" : ""}. Add 2-3 surrounding lines that differ around the intended match to make oldText unique.` + (blocks ? `\n${blocks}` : "") + `\n${noWrite}`;
 	}
 
+	const overlap = message.match(/edits\[(\d+)\] and edits\[(\d+)\] overlap/);
+	if (overlap) {
+		return `\n[edit hint] edits[${overlap[1]}] and edits[${overlap[2]}] overlap. Merge them into one edit covering both spans or make the oldText blocks disjoint. ${noWrite}`;
+	}
+
 	return "";
 }
 
@@ -624,7 +795,7 @@ function editTool(cwd: string) {
 		...base,
 		parameters: editSchema,
 		description:
-			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the changed lines.",
+			"Edit one file by exact text replacement. Read the target lines first with tools.read and copy each edits[].oldText exactly from the current file, including indentation and JS/string escaping; it must match exactly once in the original file. Keep edits disjoint and put all changes to one file in a single call. The result shows the changed lines.",
 		prepareArguments: (args: unknown) => {
 			let out = alias(args, PATH_ALIASES) as Record<string, any>;
 			out = alias(out, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }) as Record<string, any>;

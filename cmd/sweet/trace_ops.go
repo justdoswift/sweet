@@ -18,6 +18,7 @@ type traceOpStat struct {
 	Name           string
 	Count          int
 	Failures       int
+	Recovered      int
 	Interruptions  int
 	Setup          int
 	TotalMs        int64
@@ -38,6 +39,11 @@ type traceFailureSample struct {
 }
 
 var failureSampleSecretRE = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|authorization)\b\s*([:=])\s*[^\s,;]+`)
+
+type tracePendingRetry struct {
+	key         string
+	failureKind string
+}
 
 func redactFailureSampleError(msg string) string {
 	return failureSampleSecretRE.ReplaceAllString(msg, "$1$2[REDACTED]")
@@ -245,6 +251,9 @@ func (tr *sessionTrace) recordOperation(kind, name string, startMs, durationMs i
 					Error:       truncate(redactFailureSampleError(sampleMsg), 300),
 				})
 			}
+			if kind == "request" || kind == "turn" {
+				tr.pendingRetry = append(tr.pendingRetry, tracePendingRetry{key: key, failureKind: failureKind})
+			}
 		}
 	}
 	stat.TotalMs += durationMs
@@ -327,6 +336,36 @@ func (tr *sessionTrace) recordOperation(kind, name string, startMs, durationMs i
 	}
 }
 
+// recoverPendingRetriesLocked moves failed request/turn attempts covered by
+// a successful auto retry from failures to recovered. Raw trace events keep
+// the failed attempt; summary failures count only what still needs attention.
+func (tr *sessionTrace) recoverPendingRetriesLocked() {
+	for _, p := range tr.pendingRetry {
+		st := tr.opStats[p.key]
+		if st == nil || st.Failures <= 0 {
+			continue
+		}
+		st.Failures--
+		st.Recovered++
+		if st.FailureKinds != nil && st.FailureKinds[p.failureKind] > 0 {
+			st.FailureKinds[p.failureKind]--
+			if st.FailureKinds[p.failureKind] == 0 {
+				delete(st.FailureKinds, p.failureKind)
+			}
+		}
+		for i := len(st.FailureSamples) - 1; i >= 0; i-- {
+			if st.FailureSamples[i].FailureKind == p.failureKind {
+				st.FailureSamples = append(st.FailureSamples[:i], st.FailureSamples[i+1:]...)
+				break
+			}
+		}
+		if st.Failures == 0 {
+			st.LastError = ""
+		}
+	}
+	tr.pendingRetry = nil
+}
+
 // recordOperationEvent derives request, turn and task spans from Pi events.
 // Raw events remain in the trace alongside these normalized operations.
 func (tr *sessionTrace) recordOperationEvent(ev sweet.Record) {
@@ -337,6 +376,9 @@ func (tr *sessionTrace) recordOperationEvent(ev sweet.Record) {
 	switch ev.Type {
 	case "turn_start":
 		tr.mu.Lock()
+		if !tr.retryActive {
+			tr.pendingRetry = nil
+		}
 		tr.turnStartMs = now
 		if tr.requestStartMs < 0 {
 			tr.requestStartMs = now
@@ -394,12 +436,27 @@ func (tr *sessionTrace) recordOperationEvent(ev sweet.Record) {
 			extra["failure_kind"] = messageFailureKind(msg)
 		}
 		tr.recordOperation("turn", "turn", start, now-start, success, extra)
+	case "auto_retry_start":
+		tr.mu.Lock()
+		tr.retryActive = true
+		tr.mu.Unlock()
+	case "auto_retry_end":
+		tr.mu.Lock()
+		if ev.Success && tr.retryActive {
+			tr.recoverPendingRetriesLocked()
+		} else {
+			tr.pendingRetry = nil
+		}
+		tr.retryActive = false
+		tr.mu.Unlock()
 	case "agent_settled":
 		tr.mu.Lock()
 		start := tr.taskStartMs
 		prompt := tr.taskPrompt
 		tr.taskStartMs = -1
 		tr.taskPrompt = ""
+		tr.pendingRetry = nil
+		tr.retryActive = false
 		tr.mu.Unlock()
 		if start < 0 {
 			return
@@ -467,6 +524,9 @@ func (tr *sessionTrace) writeSummary(open ...bool) {
 		}
 		if st.Setup > 0 {
 			entry["setup"] = st.Setup
+		}
+		if st.Recovered > 0 {
+			entry["recovered"] = st.Recovered
 		}
 		if st.Interruptions > 0 {
 			entry["interruptions"] = st.Interruptions

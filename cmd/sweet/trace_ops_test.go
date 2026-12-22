@@ -135,3 +135,95 @@ func TestTraceFailureSamplesBoundedAndRedacted(t *testing.T) {
 		t.Fatalf("codemode failures/interruptions = %v/%v, want 7/1", codemode["failures"], codemode["interruptions"])
 	}
 }
+
+// TestTraceAutoRetryRecoveryAccounting checks that a failed request/turn
+// attempt is moved from failures to recovered when Pi reports a successful
+// auto retry, while a failed retry chain keeps the failure counted.
+func TestTraceAutoRetryRecoveryAccounting(t *testing.T) {
+	failMsg := json.RawMessage(`{"role":"assistant","model":"model","provider":"magpie","stopReason":"error","errorMessage":"OpenKodo: connection lost mid-reply (ECONNRESET)"}`)
+	okMsg := json.RawMessage(`{"role":"assistant","model":"model","provider":"magpie","stopReason":"stop"}`)
+	assistant := json.RawMessage(`{"role":"assistant"}`)
+
+	t.Run("recovered", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("SWEET_LOG_DIR", dir)
+		t.Setenv("SWEET_LOG", "1")
+		tr := newSessionTrace("test")
+		if tr == nil {
+			t.Fatal("newSessionTrace returned nil")
+		}
+		tr.recordOperationEvent(sweet.Record{Type: "turn_start"})
+		tr.recordOperationEvent(sweet.Record{Type: "message_start", Message: assistant})
+		tr.recordOperationEvent(sweet.Record{Type: "message_end", Message: failMsg})
+		tr.recordOperationEvent(sweet.Record{Type: "turn_end", Message: failMsg})
+		tr.recordOperationEvent(sweet.Record{Type: "auto_retry_start"})
+		tr.recordOperationEvent(sweet.Record{Type: "turn_start"})
+		tr.recordOperationEvent(sweet.Record{Type: "message_start", Message: assistant})
+		tr.recordOperationEvent(sweet.Record{Type: "message_end", Message: okMsg})
+		tr.recordOperationEvent(sweet.Record{Type: "auto_retry_end", Success: true})
+		tr.recordOperationEvent(sweet.Record{Type: "turn_end", Message: okMsg})
+		tr.close()
+
+		data, err := os.ReadFile(filepath.Join(dir, "summary.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := splitLines(data)
+		var rec map[string]any
+		if err := json.Unmarshal(lines[len(lines)-1], &rec); err != nil {
+			t.Fatalf("summary line: %v", err)
+		}
+		ops := rec["operations"].(map[string]any)
+		for _, key := range []string{"request/model", "turn/turn"} {
+			op := ops[key].(map[string]any)
+			if op["count"].(float64) != 2 || op["failures"].(float64) != 0 || op["recovered"].(float64) != 1 {
+				t.Fatalf("%s = %v, want count 2 failures 0 recovered 1", key, op)
+			}
+			for _, gone := range []string{"failure_kinds", "failure_samples", "last_error"} {
+				if _, ok := op[gone]; ok {
+					t.Fatalf("%s kept %s after successful retry: %v", key, gone, op)
+				}
+			}
+		}
+	})
+
+	t.Run("retry_failed", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("SWEET_LOG_DIR", dir)
+		t.Setenv("SWEET_LOG", "1")
+		tr := newSessionTrace("test")
+		if tr == nil {
+			t.Fatal("newSessionTrace returned nil")
+		}
+		tr.recordOperationEvent(sweet.Record{Type: "turn_start"})
+		tr.recordOperationEvent(sweet.Record{Type: "message_start", Message: assistant})
+		tr.recordOperationEvent(sweet.Record{Type: "message_end", Message: failMsg})
+		tr.recordOperationEvent(sweet.Record{Type: "turn_end", Message: failMsg})
+		tr.recordOperationEvent(sweet.Record{Type: "auto_retry_start"})
+		tr.recordOperationEvent(sweet.Record{Type: "auto_retry_end", Success: false})
+		tr.close()
+
+		data, err := os.ReadFile(filepath.Join(dir, "summary.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := splitLines(data)
+		var rec map[string]any
+		if err := json.Unmarshal(lines[len(lines)-1], &rec); err != nil {
+			t.Fatalf("summary line: %v", err)
+		}
+		ops := rec["operations"].(map[string]any)
+		for _, key := range []string{"request/model", "turn/turn"} {
+			op := ops[key].(map[string]any)
+			if op["count"].(float64) != 1 || op["failures"].(float64) != 1 {
+				t.Fatalf("%s = %v, want count 1 failures 1", key, op)
+			}
+			if _, ok := op["recovered"]; ok {
+				t.Fatalf("%s recovered a failed retry: %v", key, op)
+			}
+			if op["failure_kinds"].(map[string]any)["provider_error"].(float64) != 1 {
+				t.Fatalf("%s failure_kinds = %v, want provider_error 1", key, op["failure_kinds"])
+			}
+		}
+	})
+}

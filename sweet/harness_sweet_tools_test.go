@@ -220,6 +220,42 @@ text(JSON.stringify(out));
 	}
 }
 
+// TestToolLayerBashBackgroundReturnsImmediately: background: true starts the
+// command detached and returns status/log paths at once; the exit code and
+// output are available in those files once the command finishes.
+func TestToolLayerBashBackgroundReturnsImmediately(t *testing.T) {
+	reqs := runToolLayerScript(t, `
+const started = Date.now();
+const bg = await tools.bash({
+  command: "echo bg-start; sleep 1.2; echo bg-end; exit 7",
+  background: true,
+  timeout: 30,
+});
+const elapsedMs = Date.now() - started;
+const early = await tools.bash({command: "cat " + bg.status_path + " 2>/dev/null || echo pending", timeout: 5});
+await tools.bash({command: "sleep 1.5", timeout: 5});
+const done = await tools.bash({command: "printf 'code='; cat " + bg.status_path + "; printf 'log='; cat " + bg.log_path, timeout: 5});
+text(JSON.stringify({
+  elapsedMs,
+  bg,
+  early: early.output.trim(),
+  done: done.output.trim(),
+  marker: elapsedMs < 1000 ? "BG_FAST" : "BG_SLOW",
+  structOK: bg.background === true && bg.running === true && typeof bg.pid === "number" && bg.exit_code === undefined ? "BG_STRUCT_OK" : "BG_STRUCT_BAD",
+}));
+`)
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want at least 2", len(reqs))
+	}
+	second, _ := json.Marshal(reqs[1])
+	body := string(second)
+	for _, want := range []string{"BG_FAST", "BG_STRUCT_OK", "pending", "code=7", "bg-start", "bg-end", "bg-"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("background bash result missing %q: %s", want, body[min(len(body), 2500):])
+		}
+	}
+}
+
 // TestToolLayerToolsInCodemode runs Sweet tool layer in a real Pi with Sweet's
 // codemode-only settings: the system prompt carries Sweet tool layer and Sweet's
 // progress sections, and tools.write/edit/read/bash all work through codemode
