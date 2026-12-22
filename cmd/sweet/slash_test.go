@@ -124,15 +124,18 @@ func TestSlashBuiltinsRunLocally(t *testing.T) {
 		t.Fatal("/quit should set quit")
 	}
 
+	// An unrecognized slash input is ordinary prompt text, not an error note.
 	other := &tui{responses: make(chan cmdResult, 4)}
 	other.input = []rune("/zzz")
 	other.cursor = len(other.input)
-	other.submit()
-	if len(other.items) != 1 || other.items[0].kind != itemNote || !strings.Contains(other.items[0].text, "未知命令") {
-		t.Fatalf("unknown command note = %+v", other.items)
+	if other.handleSlashSubmit("/zzz") {
+		t.Fatal("unknown slash input should be left for Pi as ordinary prompt text")
 	}
-	if len(other.input) != 0 {
-		t.Fatalf("unknown command input not cleared: %q", string(other.input))
+	if got := string(other.input); got != "/zzz" {
+		t.Fatalf("unknown slash input was changed: %q", got)
+	}
+	if len(other.items) != 0 {
+		t.Fatalf("unknown slash input added items: %+v", other.items)
 	}
 
 	// Enter in the palette executes the highlighted builtin directly.

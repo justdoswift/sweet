@@ -206,8 +206,10 @@ func parseSlash(text string) (name, args string, ok bool) {
 	return
 }
 
-// handleSlashSubmit handles built-in commands and unknown slash commands.
-// Dynamic Pi commands return false so the normal prompt path sends them to Pi.
+// handleSlashSubmit handles built-in commands and the /session alias.
+// Dynamic Pi commands and anything else that starts with "/" return false so
+// the normal prompt path sends the text to Pi: only recognized commands are
+// commands, everything else is ordinary text.
 func (t *tui) handleSlashSubmit(text string) bool {
 	name, args, ok := parseSlash(text)
 	if !ok {
@@ -237,9 +239,9 @@ func (t *tui) handleSlashSubmit(text string) bool {
 			return false
 		}
 	}
-	t.clearSlashInput()
-	t.addSlashNote(fmt.Sprintf("未知命令：/%s — 输入 / 查看可用命令。", name))
-	return true
+	// Not a recognized command: keep it as ordinary prompt text (absolute
+	// paths, snippets, or an unknown slash form all go to Pi unchanged).
+	return false
 }
 
 func (t *tui) addSlashNote(text string) {
