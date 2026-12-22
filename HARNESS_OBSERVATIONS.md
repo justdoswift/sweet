@@ -83,3 +83,37 @@
   - 护栏：任务成功/失败/未完成、总请求数、成本、请求耗时分布不因统计变化失真；原始 trace 仍可回查每次失败 attempt；非重试失败、重试耗尽、中断仍保留计数。
 - **对比方法**：上线后对同口径 trace 用 `auto_retry_start/end` 与 summary 操作字段核对：已恢复失败应计入 `recovered` 而非 `failures`，最终失败保持 `failures`；比较统计需关注数与真实最终失败数。
 - **改动后结果**：待观察（待发布并采集上线后样本后回填）。
+
+### OBS-005 · ego_browser/egolite 批处理与优先 evaluate
+
+- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **登记日期**：2026-12-22
+- **改动位置**：
+  - `sweet/harness/extensions/ego-browser.ts`：DESCRIPTION 新增 Batching / Evidence 规则：可预测流程合并进单脚本（goto/click/fill/waits/final evaluate），仅下一步依赖未知结果才新开轮次；状态与结果优先 `page.evaluate` 返回精简 JSON/text，只有视觉外观、布局、画布或用户明确需要视觉证明才 screenshot/读 PNG，反对每步截图。promptGuidelines 增加同等约束。
+  - `sweet/harness/extensions/sweet-progress.ts`：`BATCHING_GUIDANCE` 增加 browser/egolite 批处理与少截图规则。
+  - `sweet/performance_guidance_test.go`：新增工具说明与系统提示回归断言。
+- **改动前基线**（2026-12-22 21:02:44 +0800 对 `gitlab` 会话 `3dd4f508…` 的只读快照，会话仍在运行）：
+  - 267 次模型请求累计 7082.2s（avg 26.53s）；245 次工具调用；上下文峰值 677,337 tokens；65 万 token 档请求 p50 约 47s。
+  - 156 次 egolite 相关调用：130 次脚本含 `screenshot`，129 次 `tools.read` PNG，128 次工具结果返回 image 块；egolite 工具自身累计 676.8s（avg 4.34s、p50 3.95s、p90 7.01s、max 13.0s），主要成本是每次小步骤后附加一次大上下文模型请求。
+  - 本地 mock 网页验证：4 轮 stepwise + 3 张截图 = 2.170s、PNG 合计约 111KB；单脚本 batch + evaluate = 1.234s、无截图、输出 178B（两者最终状态/备注/toast 一致）；真实收益还包括省掉多次模型往返。
+- **观察指标（固定口径）**：
+  - 主指标：egolite 相关调用中 screenshot、read_png/image 返回比例；每个用户任务的 egolite 调用次数与模型请求次数；模型请求耗时、上下文峰值、egolite 工具耗时；最终页面结果正确性。
+  - 护栏：任务成功/失败/未完成不恶化；UI 操作与数据结果正确，必要的视觉验证仍保留；不能因少截图导致误操作；失败、重试、输出截断不上升。
+- **对比方法**：上线后取同口径会话，使用同一只读脚本扫描 toolCall 参数与 toolResult image 块，并对比模型请求耗时与上下文区间；优先比较相近任务；回填改动后数据。
+- **本地 A/B 验证（2026-12-22，openkodo/deepseek-v4.1-flash-1214 via magpie，thinking=high，临时 agent 目录与会话，生产同形态 codemode-only；A=HEAD 旧指引，B=当前新指引；同一本地测试页任务，A/B 各 3 次交替，A-B-A-B-A-B）**：
+  - 成功率：A 3/3、B 3/3；两边保存记录均为 `ORD-042 / ab评估`，最终 JSON 均包含正确字段；0 次自动重试、0 个 image 块。
+  - 墙钟时间：A 47.74 / 35.47 / 21.24s（中位 35.47s，均值 34.82s）；B 40.01 / 37.33 / 36.51s（中位 37.33s，均值 37.95s）。B 相比 A 中位 +5.2%、均值 +9.0%，本样本未显示加速。
+  - 模型请求：A 8/7/6 次（中位 8，模型耗时中位 31.27s）；B 8/7/6 次（中位 7，模型耗时中位 33.37s）；输出 token 均值 A 1630.7 / B 1742.7，reasoning token 均值 A 660 / B 554.3。
+  - egolite：A 7/7/6 次，B 8/6/5 次；`page.evaluate` 使用总次数 A 2 / B 5；截图调用、PNG 读取、image 返回两边均 0。真实脚本错误 A 1 次（A2 await 语法错误）、B 2 次（B1 page.locator 不存在、evaluate 变量未定义），均恢复并完成；嵌套与顶层错误事件会各计一次。
+  - 结论：本地任务为 DOM 丰富的简单页面，旧 A 也完全未截图，故本轮不能证明截图/读图减少；B 更倾向使用 page.evaluate，但 3 次样本下速度没有改善，正确性无退化。需用视觉/复杂 UI 任务和真实上线样本继续验证，暂不宣称加速。
+- **方案因子实验（2026-12-22，同模型/同本地页面/生产同形态 codemode-only，各方案 2 次交替）**：
+  - baseline 2/2 成功，墙钟均值 50.90s（40.90 / 60.91），egolite 调用 7/7，evaluate 总计 4，截图/图片 0，顶层错误 1（均恢复）。
+  - batch-only 最终状态与最终 JSON 2/2 正确，但 1/2 出现额外空备注保存：宽选择器误填后先保存空备注，再纠正保存 `ab评估`；墙钟均值 40.28s（31.95 / 48.61），egolite 8/8，evaluate 总计 4，顶层错误 1。
+  - evidence-only 2/2 成功，墙钟均值 46.62s（59.48 / 33.77），egolite 7/7，evaluate 总计 4，顶层错误 1。
+  - combined 2/2 成功且均单次正确保存，墙钟均值 30.78s（32.48 / 29.08），egolite 均值 5.5，evaluate 总计 1，顶层错误 0；组合最优。
+- **补充 A/B（baseline vs combined，各 5 次交替，combined 即当前源码版本）**：
+  - 成功率：baseline 5/5、combined 5/5 均干净成功且最终 JSON 正确；自动重试均 0；combined 顶层错误 0，baseline 1 次（恢复）。
+  - 墙钟：baseline 40.90/60.91/31.59/36.57/35.06s（中位 36.57s，均值 41.00s）；combined 32.48/29.08/30.81/20.12/38.76s（中位 30.81s，均值 30.25s）；中位 -15.7%、均值 -26.2%。
+  - 模型请求耗时：baseline 中位 33.85s/均值 35.95s；combined 中位 27.68s/均值 27.35s（中位 -18.2%、均值 -23.9%）；模型请求均值 8.0→7.2，egolite 调用均值 6.4→5.8，evaluate 总 4→6；输出 token 均值 1871.4→1593.6，reasoning token 均值 756.2→588.2。
+  - 截图、PNG 读取、image 块两边均 0（本地任务是 DOM 页，未验证视觉截图减少）；样本仍小（n=5），结论需真实线上样本继续观察。
+- **改动后结果**：待观察（本地组合方案 A/B 正向：均值墙钟 -26.2%、模型请求均值 -23.9%、错误 1→0；已同步源码，待真实上线样本/视觉任务回填）。

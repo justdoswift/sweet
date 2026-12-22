@@ -43,6 +43,8 @@ const BATCHING_GUIDANCE = [
 	"## Batching independent checks",
 	"",
 	"- Combine independent read-only checks (multiple file reads, searches, status checks or independent commands) into one codemode script instead of one tiny tool call per model reply. Keep dependent steps in the same awaited script so the next reply sees all results together; never hide failures or skip verification to save a round trip.",
+	"- For predictable browser flows, after the first snapshot batch all remaining predictable clicks/fills/waits and the final read into one script; stop when the result proves success instead of one round per click or extra confirmation rounds.",
+	"- For browser inspection prefer compact page.evaluate JSON/text over screenshots or PNG reads; screenshot only when canvas/visual layout is the thing being checked.",
 ].join("\n");
 
 const PROGRESS_REMINDER =
