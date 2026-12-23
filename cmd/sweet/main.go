@@ -166,8 +166,11 @@ func resolvePi() string {
 		return v
 	}
 	name := "pi"
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(piRuntimeVersionEnv)), "pi-rust") {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(piRuntimeVersionEnv))) {
+	case "pi-rust":
 		name = "pi-rust"
+	case "justgo":
+		name = "justgo"
 	}
 	if exe, err := os.Executable(); err == nil {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
