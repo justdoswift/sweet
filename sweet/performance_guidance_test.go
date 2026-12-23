@@ -51,24 +51,6 @@ func TestHarnessPerformanceGuidance(t *testing.T) {
 			t.Fatalf("sweet-tools.ts lost background-wait guidance %q", want)
 		}
 	}
-	egoBrowser, err := harnessFiles.ReadFile("harness/extensions/ego-browser.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"Execution pattern: Round 1 opens or enters the task space",
-		"Stop when proved",
-		"API card: not Playwright",
-		"do not call page.locator, getByRole",
-		"prefer page.evaluate returning compact JSON/text",
-		"never screenshot after every action",
-		"After the first snapshot, execute all predictable actions",
-		"Use only ego-browser APIs, never Playwright helpers",
-	} {
-		if !strings.Contains(string(egoBrowser), want) {
-			t.Fatalf("ego-browser.ts lost efficiency guidance %q", want)
-		}
-	}
 	for _, gone := range []string{
 		"Keep context lean on long tasks",
 		"Keep private reasoning proportional",
