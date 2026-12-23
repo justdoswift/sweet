@@ -138,3 +138,20 @@
   - 护栏：正常回答不被误判/改写；任务成功/失败/未完成不恶化；provider 错误最终失败时错误信息仍可见；自动重试次数不超过 Pi retry 预算；成本 / token / 请求数不因误判显著增加。
 - **对比方法**：上线后对同口径 Pi session 扫描 assistant 消息的 thinking/text 相似度与 DSML 标记命中，统计退化次数与重试恢复率，对比改动前后的任务完成率与用户中断率；回填结果。
 - **改动后结果**：待观察（待发布并采集上线后样本后回填）。
+
+### OBS-007 · 流截断/畸形 SSE 错误的自动重试
+
+- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **登记日期**：2026-12-23
+- **改动位置**：
+  - `sweet/harness/extensions/sweet-stream-retry.ts`：`message_end` 时，assistant 消息 `stopReason==="error"` 且 `errorMessage` 命中流截断/畸形帧（`malformed server-sent event JSON`、`malformed newline-delimited JSON`、`stream ended without finish_reason`、`stream ended before message_stop`、`stream ended before a terminal response event`）时，改写为 `Provider returned an error: stream interrupted (<原错误>)`，命中 Pi `isRetryableAssistantError` 正则，交给 Pi 原生自动重试（默认 maxRetries=3、2s 退避，失败 attempt 由 `_omitRecoveryAttempt` 从下次请求投影省略）。aborted、quota/billing、content_filter 和普通 provider 错误不改写。
+  - `sweet/harness_stream_retry_test.go`：真实 Pi + fake provider 回归 `TestStreamRetryExtensionRetriesMalformedSSEJSON`（首个请求 SSE 事件 JSON 中途截断，断言自动重试 1 次、错误被改写、最终文本 done、重试请求不重放失败错误）与 `TestStreamRetryExtensionRetriesMissingFinishReason`（无 finish_reason 截断自动重试）。
+- **改动前基线（2026-12-23 15:06:39–15:07:21 +08:00，Pi session `01a2a17e-2bd1-71d0-bee2-a71b117ad2b4`、Sweet trace `20261223-145026-54978-tui.jsonl`）**：
+  - 网关 usage 记录为 `200/41875ms/out 68/down_bytes 3784`、缺 `stop`；OpenAI SDK 抛 `Error reading response: malformed server-sent event JSON.`；Pi `isRetryableAssistantError` 判 false，未自动重试，需用户手动发“继续”。
+  - 本地实测改动前 `TestStreamRetryExtensionRetriesMalformedSSEJSON` 失败：请求数 1（应 2），错误信息未改写；`TestStreamRetryExtensionRetriesMissingFinishReason` 通过（2 次请求），说明无 finish_reason 截断已由 Pi 原生覆盖。
+  - 本地实测改动后两条测试均通过：畸形 SSE 请求数 2、错误改写为 `Provider returned an error: stream interrupted (...)`、最终收到 done、重试请求不含失败错误；无 finish_reason 2 次请求成功；现有 `TestDeepSeekExtension*` 通过。
+- **观察指标（固定口径）**：
+  - 主指标：`operations[request/*]` 与 `turn/turn` 中 `provider_error` 的 `failure_samples.error` 命中上述截断/畸形帧的次数；对应 `auto_retry_start`/`auto_retry_end(success=true)` 恢复率；用户因此手动“继续”的次数（trace task prompt 为“继续”且前一轮 error 为该类）；任务成功/未完成数。
+  - 护栏：正常异常（quota/billing、content_filter、context overflow、user_aborted、普通 4xx/工具错误）不得被误判重试；自动重试次数不超过 Pi `retry.maxRetries`；最终失败时错误信息仍可见；请求数/token/成本不因误判显著增加。
+- **对比方法**：只读扫描 `~/.local/share/sweet/logs/summary.jsonl` 及对应 trace / Pi session，统计该类 provider_error 次数与 `auto_retry_end` 恢复率，按同模型同口径比较改动前后；未见足够上线后样本前保持待观察。
+- **改动后结果**：待观察（待发布并采集上线后样本后回填）。
