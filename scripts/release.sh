@@ -20,7 +20,7 @@ archive="$dist/$archive_name"
 
 # COPYFILE_DISABLE keeps macOS tar from adding AppleDouble entries
 # (bin/._sweet, bin/._pi) for the binaries' extended attributes.
-COPYFILE_DISABLE=1 tar -C "$build_dir/$platform" -czf "$archive" bin/sweet bin/pi
+COPYFILE_DISABLE=1 tar -C "$build_dir/$platform" -czf "$archive" bin/sweet bin/pi bin/pi-rust
 sha=$(shasum -a 256 "$archive" | awk '{print $1}')
 size=$(stat -f%z "$archive")
 url="https://github.com/$repo/releases/download/v$version/$archive_name"

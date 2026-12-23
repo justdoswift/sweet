@@ -86,8 +86,63 @@ PY
   echo "build: compiled pi $ver -> $out/pi"
 fi
 
+# --- pi-rust ---
+pi_rust_version="${SWEET_PI_RUST_VERSION:-0.13.6}"
+pi_rust_stamp="$out/.pi-rust-version"
+case "$platform" in
+  darwin-arm64)
+    pi_rust_asset="pi-v${pi_rust_version}-aarch64-apple-darwin.tar.gz"
+    pi_rust_sha="a005f35daf0b0fe1de574f55baf88dc92dcc76eb403dcbf434090ca398d74778"
+    ;;
+  linux-amd64)
+    pi_rust_asset="pi-v${pi_rust_version}-x86_64-unknown-linux-musl.tar.gz"
+    pi_rust_sha="aa3f3885ecdf9df62df058e3378908becd886d79e611ee9e4578a2ea73ecd7db"
+    ;;
+  *)
+    echo "build: pi-rust has no binary for $platform" >&2
+    exit 1
+    ;;
+esac
+
+if [ -n "${SWEET_PI_RUST_BIN:-}" ]; then
+  cp "$SWEET_PI_RUST_BIN" "$out/pi-rust"
+  chmod +x "$out/pi-rust"
+  printf "%s\n" "$pi_rust_version" > "$pi_rust_stamp"
+  echo "build: copied pi-rust $pi_rust_version from $SWEET_PI_RUST_BIN -> $out/pi-rust"
+elif [ "${SWEET_REBUILD_PI_RUST:-0}" = "1" ] \
+  || [ ! -x "$out/pi-rust" ] \
+  || [ "$(cat "$pi_rust_stamp" 2>/dev/null || true)" != "$pi_rust_version" ]; then
+  cache="$root/build/pi-rust/$pi_rust_version/$platform"
+  mkdir -p "$cache"
+  if [ ! -x "$cache/pi" ]; then
+    archive="$cache/$pi_rust_asset"
+    curl -fsSL "https://github.com/yannelli/pi-rust/releases/download/v$pi_rust_version/$pi_rust_asset" -o "$archive"
+    got=$(shasum -a 256 "$archive" | awk "{print \$1}")
+    if [ "$got" != "$pi_rust_sha" ]; then
+      rm -f "$archive"
+      echo "build: pi-rust checksum mismatch (want $pi_rust_sha, got $got)" >&2
+      exit 1
+    fi
+    tar -xzf "$archive" -C "$cache"
+    extracted=$(find "$cache" -maxdepth 3 -type f -name pi | head -1)
+    if [ -z "$extracted" ]; then
+      echo "build: pi-rust archive has no pi binary" >&2
+      exit 1
+    fi
+    cp "$extracted" "$cache/pi"
+    chmod +x "$cache/pi"
+    rm -f "$archive"
+  fi
+  cp "$cache/pi" "$out/pi-rust"
+  chmod +x "$out/pi-rust"
+  printf "%s\n" "$pi_rust_version" > "$pi_rust_stamp"
+  echo "build: installed pi-rust $pi_rust_version -> $out/pi-rust"
+else
+  echo "build: reusing cached pi-rust $pi_rust_version -> $out/pi-rust (set SWEET_REBUILD_PI_RUST=1 to rebuild)"
+fi
+
 # --- Sweet ---
 go build -o "$out/sweet" ./cmd/sweet
 chmod +x "$out/sweet"
 
-echo "build: $(du -h "$out/pi" | cut -f1) pi, $(du -h "$out/sweet" | cut -f1) sweet -> $out"
+echo "build: $(du -h "$out/pi" | cut -f1) pi, $(du -h "$out/pi-rust" | cut -f1) pi-rust, $(du -h "$out/sweet" | cut -f1) sweet -> $out"
