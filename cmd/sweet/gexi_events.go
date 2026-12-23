@@ -24,6 +24,39 @@ func withoutGexiEventsEnv(env []string) []string {
 	return out
 }
 
+// callGexiRPC asks the Gexi window for something and waits for its answer, so
+// a switch that the window refuses leaves the conversation where it was.
+func callGexiRPC(method string, params map[string]any) error {
+	socket := os.Getenv("GEXI_SOCKET")
+	if socket == "" {
+		return fmt.Errorf("不在 Gexi 窗口里")
+	}
+	conn, err := net.DialTimeout("unix", socket, 500*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	id := fmt.Sprintf("sweet-%d-%d", os.Getpid(), time.Now().UnixNano())
+	if err := json.NewEncoder(conn).Encode(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(line, &resp) != nil {
+		return fmt.Errorf("Gexi 的应答无法解析")
+	}
+	if resp.Error != "" {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	return nil
+}
+
 // reportGexiEvent tells the Gexi window that Sweet's pane is working, finished
 // or waiting. Outside a Gexi pane GEXI_SOCKET/GEXI_PANE are unset and this is
 // a no-op.

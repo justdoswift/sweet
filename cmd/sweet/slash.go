@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "stats", Description: "切换会话统计面板", Builtin: true},
 	{Name: "copy", Description: "复制最后一条回复", Builtin: true},
 	{Name: "name", Description: "设置会话显示名称", ArgHint: "<name>", Builtin: true},
+	{Name: "switch", Description: "把当前会话换到另一种载体", ArgHint: "[app|cli]", Builtin: true},
 	{Name: "export", Description: "将会话导出为 HTML", ArgHint: "[path]", Builtin: true},
 	{Name: "help", Description: "列出可用命令", Builtin: true},
 	{Name: "hotkeys", Description: "查看键盘快捷键", Builtin: true},
@@ -329,10 +331,47 @@ func (t *tui) runBuiltinSlash(name, args string) {
 		t.showSlashHelp()
 	case "hotkeys":
 		t.addSlashNote("按键：Ctrl+P 模型 · Ctrl+T 统计 · Ctrl+O 工具 · Ctrl+V 粘贴图片 · Ctrl+C 中止 · Ctrl+D 退出 · /tools 显示或隐藏工具调用")
+	case "switch":
+		t.runSwitchSlash(args)
 	case "quit":
 		t.quit = true
 	default:
 		t.addSlashNote("未知命令：/" + name)
+	}
+}
+
+// runSwitchSlash hands this conversation to the other carrier. Both run the
+// same Pi session, so only the carrier changes: /switch app opens the Sweet
+// App pane in the same Gexi window, /switch cli is where Sweet already is.
+func (t *tui) runSwitchSlash(args string) {
+	target := strings.ToLower(strings.TrimSpace(args))
+	switch target {
+	case "", "app", "sweet-app", "sweetapp", "gui":
+		if os.Getenv("GEXI_SOCKET") == "" || os.Getenv("GEXI_PANE") == "" {
+			t.addSlashNote("不在 Gexi 窗口里，无法切换到 Sweet App")
+			return
+		}
+		if t.busy || t.compacting {
+			t.addSlashNote("请等待当前回合结束后再切换")
+			return
+		}
+		dir, _ := os.Getwd()
+		params := map[string]any{
+			"pane":        os.Getenv("GEXI_PANE"),
+			"session":     t.sessionID,
+			"sessionFile": t.sessionFile,
+			"cwd":         dir,
+		}
+		if err := callGexiRPC("sweet.switch", params); err != nil {
+			t.addSlashNote("切换失败：" + err.Error())
+			return
+		}
+		t.addSlashNote("已切换到 Sweet App")
+		t.quit = true
+	case "cli", "tui", "terminal":
+		t.addSlashNote("已经在 CLI 里了")
+	default:
+		t.addSlashNote("用法：/switch app 或 /switch cli")
 	}
 }
 
