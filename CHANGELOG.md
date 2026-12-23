@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.61
+- 移除 ego-browser 与 computer-use 扩展，浏览器与桌面操作分别交给 agent-browser 和 agent-desktop。
+- 新增选择 pi 或 pi-rust 作为 Sweet 启动的 agent。
+
 ## 0.0.60
 - 粘贴的图片附件显示在输入框左下角，不再占用输入框上方。
 
