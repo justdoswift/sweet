@@ -117,3 +117,24 @@
   - 模型请求耗时：baseline 中位 33.85s/均值 35.95s；combined 中位 27.68s/均值 27.35s（中位 -18.2%、均值 -23.9%）；模型请求均值 8.0→7.2，egolite 调用均值 6.4→5.8，evaluate 总 4→6；输出 token 均值 1871.4→1593.6，reasoning token 均值 756.2→588.2。
   - 截图、PNG 读取、image 块两边均 0（本地任务是 DOM 页，未验证视觉截图减少）；样本仍小（n=5），结论需真实线上样本继续观察。
 - **改动后结果**：待观察（本地组合方案 A/B 正向：均值墙钟 -26.2%、模型请求均值 -23.9%、错误 1→0；已同步源码，待真实上线样本/视觉任务回填）。
+
+### OBS-006 · DeepSeek 退化回声回复的自动重试与历史清洗
+
+- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **登记日期**：2026-12-23
+- **改动位置**：
+  - `sweet/harness/extensions/deepseek-reasoning.ts`：
+    - 保留原行为：DeepSeek 请求历史删除 `reasoning_content`/`reasoning`/`reasoning_text` 字段。
+    - 新增 `message_end` 检测：assistant 消息 `stopReason==="stop"`、无 `toolCall`、正文长度≥30 且正文与 thinking 内容互相前缀/包含（或正文泄漏完整全角竖线 DSML 标记）时，把最终消息改写为 `stopReason:"error"` + 可重试 `errorMessage`，交给 Pi 原生重试（默认 maxRetries=3、baseDelayMs=2000，失败 attempt 由 Pi `_omitRecoveryAttempt` 从下一次模型投影中省略）。
+    - `before_provider_request` 历史清洗：对旧会话里已落盘的退化回声回复，重放前把正文替换为中性占位 `(malformed reply omitted)`、剥离 DSML 标签；仍删除 reasoning 字段。
+    - 不改变正常回答、工具调用消息、非 DeepSeek 模型与非退化错误消息的行为。
+  - `sweet/harness_deepseek_degenerate_test.go`：新增真实 Pi + fake provider 回归测试 `TestDeepSeekExtensionRetriesDegenerateEcho`（首次返回 reasoning 复制成 content 的退化回复，断言自动重试一次、出现 stopReason error、最终收到 done、重试请求不包含英文回声）；现有 `TestDeepSeekExtensionStripsReasoningAndKeepsEffort` 保持通过。
+- **改动前基线（2026-12-23 读取真实 Pi session `67c46e20-d35a-41d4-b383-4339d5cf3a72`）**：
+  - 用户 steer 消息“这个也要写入bossskill里，优先用这个方式”已送达 Pi（user 消息在 session 中）；assistant 回复 `cc4ec0c7` 的 thinking（约 2293B 英文推理，末尾泄漏 DSML 工具调用闭合标记）与 text 完全相同，stopReason=stop，无 toolCall——即“突然出现一堆英文然后停止”。
+  - 后续轮次把这段英文回声回放为 assistant 历史，模型继续旧路线（Grafana 小批量）并忽略用户要求，用户反馈“好像不知道我前面说了啥”。
+  - 旧扩展只删除 reasoning 字段，正文回声仍作为历史回放，且退化回复以 stop 正常结束，Pi 原生重试不会触发。
+- **观察指标（固定口径）**：
+  - 主指标：DeepSeek 会话中“assistant 正文与 thinking 前缀/包含重复（≥30 字符）或正文含 DSML 标记”的退化消息次数；此类回合自动重试比例、重试后成功产出有效答复/工具调用的比例；退化后下一轮模型是否沿用用户最新要求（以 task 成功/失败/用户中断统计）。
+  - 护栏：正常回答不被误判/改写；任务成功/失败/未完成不恶化；provider 错误最终失败时错误信息仍可见；自动重试次数不超过 Pi retry 预算；成本 / token / 请求数不因误判显著增加。
+- **对比方法**：上线后对同口径 Pi session 扫描 assistant 消息的 thinking/text 相似度与 DSML 标记命中，统计退化次数与重试恢复率，对比改动前后的任务完成率与用户中断率；回填结果。
+- **改动后结果**：待观察（待发布并采集上线后样本后回填）。
