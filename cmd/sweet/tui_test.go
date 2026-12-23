@@ -950,11 +950,11 @@ func TestPastedImageShowsAsAChipInTheInputBox(t *testing.T) {
 	if top := strings.Join(rows[tui.height-3], ""); !strings.Contains(top, "╭") || !strings.Contains(top, "╮") {
 		t.Errorf("composer top border = %q", top)
 	}
-	if attach := strings.Join(rows[tui.height-2], ""); !strings.Contains(attach, "[图片 1]") || !strings.Contains(attach, "│") {
-		t.Errorf("attachment row = %q", attach)
-	}
-	if input := strings.Join(rows[tui.height-1], ""); !strings.Contains(input, "│ describe this") || strings.Contains(input, "›") || !strings.Contains(input, "│") {
+	if input := strings.Join(rows[tui.height-2], ""); !strings.Contains(input, "│ describe this") || strings.Contains(input, "›") || !strings.Contains(input, "│") {
 		t.Errorf("input row = %q", input)
+	}
+	if attach := strings.Join(rows[tui.height-1], ""); !strings.Contains(attach, "[图片 1]") || !strings.Contains(attach, "│") {
+		t.Errorf("attachment row = %q", attach)
 	}
 	if bottom := strings.Join(rows[tui.height], ""); !strings.Contains(bottom, "╰") {
 		t.Errorf("input bottom border = %q", bottom)

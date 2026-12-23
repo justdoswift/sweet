@@ -2911,10 +2911,13 @@ func (t *tui) buildFrame() *frameOutput {
 	t.inputWinStart = inputWinStart
 	attachments := t.attachmentLabels(inputW)
 	queuedLines := t.queuedPromptLines(innerW)
-	inputBottom := h - 1
+	// Attached images sit at the input box's bottom-left, in rows below the
+	// input rather than above it; the input grows upward from them.
+	attachBottom := h - 1
+	attachTop := attachBottom - len(attachments) + 1
+	inputBottom := attachTop - 1
 	inputTop := inputBottom - len(inputLines) + 1
-	attachTop := inputTop - len(attachments)
-	queueTop := attachTop - len(queuedLines)
+	queueTop := inputTop - len(queuedLines)
 	boxTop := queueTop - 1
 	contentBottom := boxTop - 1 - contentGapY
 	panel := t.pickerLines(contentW)
