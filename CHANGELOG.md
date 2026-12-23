@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.0.62
+- 移除 fusion、subagents、open-artifacts 三个扩展，只保留自己用到的能力。
+
 ## 0.0.61
 - 移除 ego-browser 与 computer-use 扩展，浏览器与桌面操作分别交给 agent-browser 和 agent-desktop。
 - 新增选择 pi 或 pi-rust 作为 Sweet 启动的 agent。
