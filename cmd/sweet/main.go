@@ -73,7 +73,10 @@ func main() {
 		pi = resolvePi()
 	}
 	env := withEnv(withFusionEnv(withoutGexiEventsEnv(os.Environ()), *fusion), "SWEET_VERSION", sweet.Version)
-	client, err := sweet.Start(sweet.Config{Pi: pi, Args: piArgs, Dir: *dir, Env: env})
+	client, err := sweet.Start(sweet.Config{
+		Pi: pi, Args: piArgs, Dir: *dir, Env: env,
+		KeepRawStream: os.Getenv("SWEET_TRACE_STREAM") == "full",
+	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sweet:", err)
 		os.Exit(1)

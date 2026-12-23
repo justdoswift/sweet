@@ -81,6 +81,7 @@ type item struct {
 	lines    []sweet.Line // assistant markdown, cached for width
 	cacheW   int
 	cacheFor string
+	mdCache  sweet.MarkdownCache // streaming assistant block cache
 }
 
 type keyKind int
@@ -2764,7 +2765,7 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		return it.lines
 	case itemAssistant:
 		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
-			it.lines = sweet.RenderMarkdown(it.text, width)
+			it.lines = it.mdCache.Render(it.text, width)
 			it.cacheW, it.cacheFor = width, it.text
 		}
 		return it.lines

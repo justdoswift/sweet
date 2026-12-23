@@ -21,7 +21,7 @@ import (
 // Version is sweet's own version, independent of both Gexi and the Pi it
 // runs on. Sweet releases bump this and update themselves from the sweet
 // repository's release feed.
-const Version = "0.0.56"
+const Version = "0.0.57"
 
 // Config describes how to start the Pi process behind a Client.
 type Config struct {
@@ -29,6 +29,10 @@ type Config struct {
 	Args []string // extra arguments, such as --continue
 	Dir  string   // working directory; the process's when empty
 	Env  []string // environment; the process's when nil
+	// KeepRawStream keeps the full JSONL line for streaming message_update
+	// events. The TUI only needs the event fields; full trace logging needs
+	// the original snapshots too.
+	KeepRawStream bool
 }
 
 // AssistantEvent is one content-block update inside a message_update event.
@@ -114,8 +118,9 @@ type Client struct {
 	pendingMu sync.Mutex
 	pending   map[string]chan Record
 
-	done   chan struct{}
-	closed atomic.Bool
+	done          chan struct{}
+	closed        atomic.Bool
+	keepRawStream bool
 }
 
 // Start launches `pi --mode rpc` and returns a connected client.
@@ -142,6 +147,7 @@ func Start(cfg Config) (*Client, error) {
 	}
 	c := newClient(stdin, stdout)
 	c.cmd = cmd
+	c.keepRawStream = cfg.KeepRawStream
 	return c, nil
 }
 
@@ -177,11 +183,10 @@ func (c *Client) readLoop(out io.Reader) {
 }
 
 func (c *Client) handle(line []byte) {
-	var rec Record
-	if err := json.Unmarshal(line, &rec); err != nil {
+	rec, ok := decodeClientRecord(line, c.keepRawStream)
+	if !ok {
 		return
 	}
-	rec.Raw = append(json.RawMessage(nil), line...)
 	if rec.Type == "response" {
 		c.pendingMu.Lock()
 		ch, ok := c.pending[rec.ID]
