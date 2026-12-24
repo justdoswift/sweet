@@ -64,6 +64,18 @@ func classifyFailure(kind, msg string) string {
 		return "unsettled"
 	case strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
 		return "timeout"
+	case strings.HasPrefix(kind, "tool:codemode") && isCodemodeBuildError(lower):
+		// A script that never compiled is a different problem from one that ran
+		// and failed: the model could not even produce valid Go, so counting
+		// both as script_error hides which failure mode is recurring.
+		return "script_build_error"
+	case strings.HasPrefix(kind, "tool:codemode"):
+		// A codemode script prints the output of every command it ran, so its
+		// error body almost always contains "exit code 1" or "--- FAIL" even
+		// when the script itself is fine. Classifying on that text buried about
+		// a fifth of codemode failures under verification_failed, so a codemode
+		// failure is decided by the tool that failed, not by text in its output.
+		return "script_error"
 	case strings.Contains(lower, "validation failed") || strings.Contains(lower, "missing required") || strings.Contains(lower, "could not find the exact text") || strings.Contains(lower, "invalid timeout") || strings.Contains(lower, "usage:"):
 		return "validation"
 	case strings.Contains(lower, "enoent") || strings.Contains(lower, "no such file") || strings.Contains(lower, "modulenotfound") || strings.Contains(lower, "command not found"):
@@ -72,12 +84,7 @@ func classifyFailure(kind, msg string) string {
 		return "verification_failed"
 	case kind == "request" || kind == "turn":
 		return "provider_error"
-	case strings.HasPrefix(kind, "tool:codemode") && isCodemodeBuildError(lower):
-		// A script that never compiled is a different problem from one that ran
-		// and failed: the model could not even produce valid Go, so counting
-		// both as script_error hides which failure mode is recurring.
-		return "script_build_error"
-	case strings.Contains(lower, "script failed") || strings.Contains(lower, "script error") || strings.HasPrefix(kind, "tool:codemode"):
+	case strings.Contains(lower, "script failed") || strings.Contains(lower, "script error"):
 		return "script_error"
 	case strings.HasPrefix(kind, "tool:"):
 		return "tool_error"

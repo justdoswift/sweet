@@ -227,3 +227,72 @@ func TestTraceAutoRetryRecoveryAccounting(t *testing.T) {
 		}
 	})
 }
+
+// A codemode script prints whatever the commands it ran produced, so its error
+// body usually contains "exit code 1" or "--- FAIL" even when the script itself
+// never compiled. The tool that failed has to decide the bucket, not text that
+// happens to appear in its output.
+func TestClassifyFailureDecidesCodemodeByTool(t *testing.T) {
+	cases := []struct {
+		name string
+		kind string
+		msg  string
+		want string
+	}{
+		{
+			name: "script output with exit code 1 stays script_error",
+			kind: "tool:codemode",
+			msg:  "Script failed in 1.17s\n=== settingSelect ===\n./settings.go:1165:func settingSelect(...)\nScript error: sed: 1: \"func settingSelect\": invalid command code f\n[exit code 1]",
+			want: "script_error",
+		},
+		{
+			name: "script output with a failing test stays script_error",
+			kind: "tool:codemode",
+			msg:  "Script failed in 2.0s\n--- FAIL: TestThing (0.01s)\nScript error: exit status 1",
+			want: "script_error",
+		},
+		{
+			name: "build failure is still script_build_error",
+			kind: "tool:codemode",
+			msg:  "Script failed to build in 0.10s\n\n# codemode\nscript line 1:18: syntax error: unexpected name x in argument list",
+			want: "script_build_error",
+		},
+		{
+			name: "package clause misdetection is a build error",
+			kind: "tool:codemode",
+			msg:  "Script failed to build in 0.09s\n\nmain.go:1:1: expected 'package', found xxx",
+			want: "script_build_error",
+		},
+		{
+			name: "a real bash verification failure is untouched",
+			kind: "tool:bash",
+			msg:  "go test ./...\n--- FAIL: TestThing\n[exit code 1]",
+			want: "verification_failed",
+		},
+		{
+			name: "a real bash environment failure is untouched",
+			kind: "tool:bash",
+			msg:  "ls: /tmp/nope: No such file or directory",
+			want: "environment",
+		},
+		{
+			name: "timeout still wins for codemode",
+			kind: "tool:codemode",
+			msg:  "Script error: script timed out after 330000ms",
+			want: "timeout",
+		},
+		{
+			name: "abort still wins for codemode",
+			kind: "tool:codemode",
+			msg:  "Script aborted: The operation was aborted.",
+			want: "user_aborted",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyFailure(tc.kind, tc.msg); got != tc.want {
+				t.Fatalf("classifyFailure(%q) = %q, want %q", tc.kind, got, tc.want)
+			}
+		})
+	}
+}
