@@ -356,3 +356,24 @@
   - 护栏：30 例探针里改动前就正确的 18 例提示文本不得变化；go test ./internal/codemode 与 go test ./... 全绿；非 codemode 工具（bash/edit）的错误文本不得受影响。
 - **改动后结果（探针，同口径即时对比）**：30 例中 12 例已修正——猜助手名 1 例、包内拼写 3 例改为指向真实符号，fmt.Println 赋值 1 例改用标准库措辞，4 例原本无提示的补上修法，3 类 panic 拿到 guard 提示且重复的 exit status 1 消失；其余 18 例输出与改动前一致。
 - **对比方法**：发布后按运行版本分组，取等量级 codemode 调用对比上述指标；30 例探针脚本保留在测试文件里可随时重跑。
+
+### OBS-017 · 提示词新增三条通用规则（后台任务预算决策、收尾清进程、规格数值对账）
+
+- **状态**：待观察（代码已改、未发布；sweet-go 组已跑 1 轮 A/B，样本 n=10）
+- **登记日期**：2026-12-24
+- **动机（FHT 前 10 题实测）**：sweet-go 组 5/10 不通过，其中 3 类根因属于提示词缺失：adaptive-rejection-sampler 后台 apt 未收敛且持 dpkg 锁导致 verifier 失败；cargo-flight-dispatch 漏算 turnaround 与取整偏差后直接报「规格不可满足」；caffe-cifar-10 同类后台安装。
+- **改动位置**（未提交；fx 变体曾有同类改动，已按要求撤回）：
+  - justgo internal/harness/guidance.go：progressGuidance 加「后台任务运行期间推进不依赖它的工作，并在预算检查点判断能否完成，不能则改走可行路线」；stoppingGuidance 加「结束前停掉自己启动的后台任务，不留 apt/dpkg 等系统级锁或端口」；problemSolvingGuidance 加「计算值与规格值不符、或将要判定规格不可满足时，按量/公式/单位/取整逐项复算，用规格自带示例端到端对账，先调整可控参数，只有示例也矛盾才报不可满足」。
+  - Sweet sweet/harness/extensions/sweet-progress.ts、sweet-problem-solving.ts：同步同三条（pi 路径生效；sweet-go 的 harness 内置，-e 仅为 pi 兼容，不重复注入）。
+  - 生效验证：strings 检查 Linux justgo 二进制三条文案各 1 处，改动前二进制为 0。
+- **改动前基线（sweet-go，justgo ee36c3c，10 题，timeout_sec=1200，模型 deepseek-v4.1-flash-1214，镜像预热）**：通过 5/10；agent 总时长 7255s；输出 token 605050；成本 0.4499 美元。故障题：adaptive 900s 超时+污染 verifier、caffe 1066s 未完成、batched 1199s、bun 652s、cargo 1022s。原始数据 Sweet/jobs-rs/fht-justgo-top10。
+- **观察指标（固定口径）**：主指标＝通过数；次指标＝交付时仍存在后台安装/构建进程或 dpkg/端口锁的 trial 数（目标 0）、verifier 因环境占用失败的 trial 数（目标 0）、「不可满足」结论在复核后是否改写；护栏＝agent 总时长、输出 token、成本不得相对基线异常上升，codemode/bash 调用数不得显著增加。
+- **提示词体积增量**：三条合计约 1042 字符（约 260 token），加在系统提示末端；基线 cache 命中率 82%（2470339/3000269），实际增量主要在首轮。
+- **对比方法**：同模型、同 10 题、同镜像、同 timeout，A 组 Sweet/jobs-rs/fht-justgo-top10（旧）vs B 组 Sweet/jobs-rs/fht-justgo-rules（新）；汇总脚本 /tmp/summ_fht.py 逐题对比 reward 与 agent_execution 时长。
+- **改动后结果（两轮 A/B，n=10，同口径）**：
+  - 第一轮（规则 1+2+3+5，jobs-rs/fht-justgo-rules）：通过 5→3；时长 7255→8097s（+12%）；token 605050→720680（+19%）；成本 0.4499→0.5060（+12%）。3+5 无收益且抬高开销。
+  - 第二轮（只留规则 1+2，撤掉 3+5，jobs-rs/fht-justgo-r12）：通过 5→5（持平）；时长 7255→7347s（+1.3%）；token 605050→590268（-2.4%）；成本 0.4499→0.4082（-9.3%）。
+  - 规则 2 硬证据：adaptive-rejection-sampler 基线 0 分（verifier 被 dpkg 锁破坏，3 处命中 lock/curl 缺失，测试未执行）；规则 1+2 版 1 分，verifier 正常跑完 9 passed in 13.22s，0 处命中。
+  - 规则 1 行为证据：同一题在新版里后台装 R 的同时并行写实现（原话 R is installing in the background. Meanwhile I will write the implementation.），基线则是 13 turn 中 5 次重复 still-installing 空等。
+  - 不稳定题：circuit-fibsqrt 三轮为 758s 通过 / 1057s 失败 / 1200s 超时失败，两轮新版都更慢；n=1 下无法区分采样方差与规则副作用，需 -k 3 复核。
+  - 结论：规则 1、2 保留（通过数不降、成本反降、有行为证据）；规则 3+5 已撤除（无收益、+19% token）。所有通过率结论在 -k 1 下方差过大，不足以下最终判断。

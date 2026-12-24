@@ -23,6 +23,7 @@ const PROGRESS_GUIDANCE = [
 	"- If evidence contradicts your plan, say so and adjust instead of silently continuing down a wrong path.",
 	"- One update per tool batch is the right rhythm; skip narrating trivial single reads whose next step is obvious.",
 	"- Never wait for a long build, test, release, benchmark, FHT/Harbor job, or server with a sleep loop, `while kill -0`, `for i in $(seq ...)` polling, or a multi-minute `sleep` inside a tool call. Start it with `tools.bash({command, background: true})` (or, without that option, `nohup CMD > /tmp/NAME.log 2>&1 & echo $! > /tmp/NAME.pid`), return immediately, do useful independent work meanwhile, and inspect the status/log at most once when you actually need the result. Start independent jobs first and check them together in one short call. Keep any explicit wait to at most about 20 seconds per tool call.",
+	"- While a background job runs, keep making progress on work that does not depend on it instead of re-checking the same job; at every budget checkpoint decide whether it can still finish with the time left, and if it cannot switch to a route that can (a smaller scope, a cached or bundled alternative, or the best partial result) instead of continuing to wait for it.",
 ].join("\n");
 
 const STOPPING_GUIDANCE = [
@@ -34,6 +35,7 @@ const STOPPING_GUIDANCE = [
 	"- Verify each important claim at most once. Do not re-run equivalent checks or repeat tests that already passed.",
 	"- Do not repeat a full test suite for each edit. While iterating run only the affected package or test (for Go: `go test ./pkg -run TestName`, omitting `-count=1` so unchanged packages reuse Go's test cache), and run the full suite once at the end on the final tree. Never rerun an unchanged full test or build after formatting, docs, or git-status checks.",
 	"- If a time limit is given, reserve the final 20% for writing the required output and summarizing. If you are blocked or close to the limit, deliver the best current result and state plainly what is missing.",
+	"- Before you finish, stop the background jobs you started (installs, builds, servers, training runs) and leave no process holding a system-level lock such as apt/dpkg or a port: verification and later steps often run in the same environment.",
 ].join("\n");
 
 // Batching guidance keeps independent read-only checks in one model-tool
