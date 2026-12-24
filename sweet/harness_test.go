@@ -76,7 +76,10 @@ func TestHarnessLoadsInRealPi(t *testing.T) {
 		t.Skip("pi is not on PATH")
 	}
 	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
-	agentDir := t.TempDir() // isolated: never the real ~/.pi/agent
+	// pi-rust refuses to start RPC mode without a configured model, while
+	// upstream pi waits for one; give the isolated directory a placeholder so
+	// both start and the test still proves the harness extension loaded.
+	agentDir := writeFakeAgentDir(t, "http://127.0.0.1:1")
 	env := append(os.Environ(), "PI_CODING_AGENT_DIR="+agentDir)
 	dir := t.TempDir()
 

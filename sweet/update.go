@@ -359,7 +359,7 @@ func extractArchive(archive, dest string) error {
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 			return fmt.Errorf("Sweet archive has an unsupported entry %q", hdr.Name)
 		}
-		if name != "bin/sweet" && name != "bin/pi" {
+		if name != "bin/sweet" && name != "bin/pi" && name != "bin/pi-rust" {
 			return fmt.Errorf("Sweet archive has an unexpected entry %q", hdr.Name)
 		}
 		out := filepath.Join(dest, filepath.FromSlash(name))
@@ -382,7 +382,7 @@ func extractArchive(archive, dest string) error {
 		}
 		if name == "bin/sweet" {
 			gotSweet = true
-		} else {
+		} else if name == "bin/pi" {
 			gotPi = true
 		}
 	}

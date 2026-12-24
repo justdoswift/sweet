@@ -1072,6 +1072,30 @@ func TestPiBesideFindsOnlyExecutables(t *testing.T) {
 	}
 }
 
+func TestPiBesideNameFindsPiRust(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"pi", "pi-rust"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := piBesideName(dir, "pi-rust"); got != filepath.Join(dir, "pi-rust") {
+		t.Fatalf("piBesideName pi-rust = %q, want %q", got, filepath.Join(dir, "pi-rust"))
+	}
+}
+
+func TestResolvePiVersionEnv(t *testing.T) {
+	t.Setenv("SWEET_PI", "")
+	t.Setenv("SWEET_PI_VERSION", "pi-rust")
+	if got := resolvePi(); got != "pi-rust" {
+		t.Fatalf("resolvePi with SWEET_PI_VERSION=pi-rust = %q, want pi-rust", got)
+	}
+	t.Setenv("SWEET_PI_VERSION", "")
+	if got := resolvePi(); got != "pi" {
+		t.Fatalf("resolvePi default = %q, want pi", got)
+	}
+}
+
 func TestRestoreHistoryShowsOldConversation(t *testing.T) {
 	tui := &tui{width: 80}
 	raw := []string{

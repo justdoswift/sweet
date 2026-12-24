@@ -196,24 +196,40 @@ func piRuntimeFor(pi string) string {
 // resolvePi picks the pi to run: SWEET_PI when set, the pi that sits beside
 // the real sweet executable (including through the ~/.local/bin symlink),
 // and the pi on PATH otherwise.
+// piRuntimeVersionEnv picks the Pi binary beside Sweet: "pi-rust" selects
+// bin/pi-rust; empty or "pi" selects bin/pi, as before.
+const piRuntimeVersionEnv = "SWEET_PI_VERSION"
+
 func resolvePi() string {
 	if v := os.Getenv("SWEET_PI"); v != "" {
 		return v
+	}
+	name := "pi"
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(piRuntimeVersionEnv))) {
+	case "pi-rust":
+		name = "pi-rust"
+	case "justgo":
+		name = "justgo"
 	}
 	if exe, err := os.Executable(); err == nil {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		if p := piBeside(filepath.Dir(exe)); p != "" {
+		if p := piBesideName(filepath.Dir(exe), name); p != "" {
 			return p
 		}
 	}
-	return "pi"
+	return name
 }
 
 // piBeside is an executable pi in dir, or "".
 func piBeside(dir string) string {
-	candidate := filepath.Join(dir, "pi")
+	return piBesideName(dir, "pi")
+}
+
+// piBesideName is an executable named name in dir, or "".
+func piBesideName(dir, name string) string {
+	candidate := filepath.Join(dir, name)
 	if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
 		return candidate
 	}

@@ -82,7 +82,9 @@ function checkCodemodeSyntax(code: string): SyntaxProblem | null {
 		return null;
 	} catch (err: any) {
 		const stack = String((err && err.stack) || "");
-		const match = /<parse> \(:(\d+)(?::(\d+))?\)/.exec(stack) || /sweet-codemode-check\.js:(\d+)(?::(\d+))?/.exec(stack);
+		const match = /<parse> \(:(\d+)(?::(\d+))?\)/.exec(stack)
+			|| /sweet-codemode-check\.js:(\d+)(?::(\d+))?/.exec(stack)
+			|| /at <input>:(\d+)(?::(\d+))?/.exec(stack);
 		const line = match ? Math.max(1, Number(match[1]) - 2) : 1;
 		const column = match && match[2] ? Number(match[2]) : 1;
 		const message = err && err.message ? String(err.message) : String(err);
