@@ -12,6 +12,7 @@ func TestPiRuntimeFor(t *testing.T) {
 	t.Setenv("SWEET_PI_VERSION", "")
 	for _, tc := range []struct{ pi, want string }{
 		{"/Applications/Gexi.app/Contents/Resources/bin/pi-rust", piRuntimeRust},
+		{"/Applications/Gexi.app/Contents/Resources/bin/sweet-go", piRuntimeSweetGo},
 		{"/Users/x/.local/share/sweet/versions/0.0.60/bin/pi", piRuntimeOriginal},
 		{"/Users/x/Library/Application Support/Gexi/fx-pi-proxy.sh", piRuntimeFx},
 	} {
@@ -26,6 +27,12 @@ func TestPiRuntimeFor(t *testing.T) {
 	t.Setenv("SWEET_PI_VERSION", piRuntimeRust)
 	if got := piRuntimeFor("/usr/local/bin/pi"); got != piRuntimeRust {
 		t.Errorf("SWEET_PI_VERSION=pi-rust: got %q, want pi-rust", got)
+	}
+	// Gexi names the Go harness in SWEET_PI_VERSION when it falls back to the
+	// one on PATH; without this case the run reads as the original pi.
+	t.Setenv("SWEET_PI_VERSION", piRuntimeSweetGo)
+	if got := piRuntimeFor("/usr/local/bin/pi"); got != piRuntimeSweetGo {
+		t.Errorf("SWEET_PI_VERSION=sweet-go: got %q, want sweet-go", got)
 	}
 	t.Setenv("SWEET_PI_VERSION", piRuntimeOriginal)
 	if got := piRuntimeFor("/usr/local/bin/pi"); got != piRuntimeOriginal {

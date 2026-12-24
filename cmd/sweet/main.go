@@ -159,6 +159,10 @@ const (
 	piRuntimeOriginal = "pi"
 	piRuntimeRust     = "pi-rust"
 	piRuntimeFx       = "fx"
+	// piRuntimeSweetGo is the Go harness Gexi ships as bin/sweet-go. Gexi
+	// passes it through SWEET_PI, and names it in SWEET_PI_VERSION when it
+	// falls back to the one on PATH; without this label both would read "pi".
+	piRuntimeSweetGo = "sweet-go"
 )
 
 // sessionPiRuntime is the Pi runtime recorded in trace_start and the session
@@ -178,10 +182,12 @@ func piRuntimeFor(pi string) string {
 	switch {
 	case strings.Contains(base, piRuntimeRust):
 		return piRuntimeRust
+	case strings.Contains(base, piRuntimeSweetGo):
+		return piRuntimeSweetGo
 	case strings.Contains(base, "fx"):
 		return piRuntimeFx
 	}
-	if env == piRuntimeRust || env == piRuntimeOriginal {
+	if env == piRuntimeRust || env == piRuntimeSweetGo || env == piRuntimeOriginal {
 		return env
 	}
 	return piRuntimeOriginal
