@@ -72,6 +72,7 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
+	sessionPiRuntime = piRuntimeFor(pi)
 	env := withEnv(withFusionEnv(withoutGexiEventsEnv(os.Environ()), *fusion), "SWEET_VERSION", sweet.Version)
 	client, err := sweet.Start(sweet.Config{
 		Pi: pi, Args: piArgs, Dir: *dir, Env: env,
@@ -152,6 +153,38 @@ func shellArg(s string) string {
 		}
 	}
 	return s
+}
+
+const (
+	piRuntimeOriginal = "pi"
+	piRuntimeRust     = "pi-rust"
+	piRuntimeFx       = "fx"
+)
+
+// sessionPiRuntime is the Pi runtime recorded in trace_start and the session
+// summary for this process. main sets it after resolving the pi executable;
+// without main (tests, helpers) it defaults to the bundled original pi.
+var sessionPiRuntime = piRuntimeOriginal
+
+// piRuntimeFor labels the Pi runtime behind pi. Gexi sets SWEET_PI_VERSION
+// for its selection and passes fx through a proxy script; direct launches
+// can point SWEET_PI or --pi at a pi-rust binary, so the path is checked too.
+func piRuntimeFor(pi string) string {
+	env := strings.TrimSpace(os.Getenv("SWEET_PI_VERSION"))
+	if env == piRuntimeFx {
+		return piRuntimeFx
+	}
+	base := strings.ToLower(filepath.Base(pi))
+	switch {
+	case strings.Contains(base, piRuntimeRust):
+		return piRuntimeRust
+	case strings.Contains(base, "fx"):
+		return piRuntimeFx
+	}
+	if env == piRuntimeRust || env == piRuntimeOriginal {
+		return env
+	}
+	return piRuntimeOriginal
 }
 
 // resolvePi picks the pi to run: SWEET_PI when set, the pi that sits beside

@@ -559,6 +559,7 @@ func (tr *sessionTrace) writeSummary(open ...bool) {
 		"trace_file":       filepath.Base(tr.path),
 		"mode":             tr.mode,
 		"version":          tr.version,
+		"runtime":          tr.runtime,
 		"started_at":       tr.t0.Format(time.RFC3339Nano),
 		"elapsed_ms":       tr.elapsedMs(),
 		"open":             isOpen,

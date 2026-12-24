@@ -36,6 +36,7 @@ type sessionTrace struct {
 	path    string
 	mode    string
 	version string
+	runtime string
 	t0      time.Time
 	seq     int
 	closed  bool
@@ -114,7 +115,7 @@ func newSessionTrace(mode string) *sessionTrace {
 		return nil
 	}
 	tr := &sessionTrace{
-		f: f, w: bufio.NewWriterSize(f, 64*1024), dir: dir, name: name, path: path, mode: mode, version: sweet.Version, t0: now,
+		f: f, w: bufio.NewWriterSize(f, 64*1024), dir: dir, name: name, path: path, mode: mode, version: sweet.Version, runtime: sessionPiRuntime, t0: now,
 		toolStarts: map[string]traceToolStart{}, nestedFailures: map[string]string{}, opStats: map[string]*traceOpStat{},
 		taskStartMs: -1, requestStartMs: -1, turnStartMs: -1,
 	}
@@ -124,6 +125,7 @@ func newSessionTrace(mode string) *sessionTrace {
 		"time":    now.Format(time.RFC3339Nano),
 		"mode":    mode,
 		"version": sweet.Version,
+		"runtime": sessionPiRuntime,
 		"pid":     os.Getpid(),
 		"argv":    os.Args,
 		"cwd":     cwd,
