@@ -332,3 +332,27 @@
 - **A/B 验证（同口径回放）**：以 `summary.jsonl` 去重后的 104 条真实失败样本回放新旧两版分类逻辑，`changed=20`；旧版 `verification_failed=17`、`environment=3`，新版两者归零、`script_error` 29→49；`script_build_error=48`、`provider_error=6`、`timeout=1` 不变。新旧两版均未改变非 codemode 工具的分类。
 - **对比方法**：发布 0.0.62 后按 `version` 字段分组，用同一去重脚本输出各版本调用数、失败率与分类构成；0.0.61 为改动前基线，0.0.62 起为改动后。
 - **改动后结果**：待观察（需发布 0.0.62 并采集上线样本后回填）。
+
+### OBS-016 · codemode 失败提示按真实符号定向下发（拼写错误不再被导向 program mode）
+
+- **状态**：待观察（代码已改、codemode 包与 justgo 全量测试通过，尚未随构建发布）
+- **登记日期**：2026-12-24
+- **现象（30 例探针实测，非推断）**：拿 30 个真实脚本场景跑 Run()，改动前有 12 例给出的提示是错的或根本没有提示：
+  - undefined: tools.TryShE、json.Marshl、strings.Contians、filepath.Base2 四例一律答「需要 program mode」。这四例的正确修法是改名或改拼写，指向 program mode 会让重试直接跑偏；预置包成员更是完全不用 import。
+  - x := fmt.Println("a") 一例套用了 tools 专用提示（「tools.Sh/TrySh/Cat 返回一个值」），与 fmt.Println 无关。
+  - unexpected keyword import、no new variables on left side of :=、invalid append、cannot use ... as string value in map index 四例只有通用前缀，没有任何修法。
+  - index out of range、assignment to entry in nil map、integer divide by zero 三个 panic 只给运行时原文，且外层把同一失败再打一遍 Script error: exit status 1，看起来像两次失败。
+- **改动位置**（justgo 仓库，均未提交）：
+  - internal/codemode/buildhint.go：buildHintRule 增加 resolve func(msg string) string，让同一条规则能按报错内容给不同修法；新增 undefinedHint（tools.<x> 列出 bridge 实际暴露的 18 个助手名，预置包成员提示「已导入、检查拼写」，其余才指向 program mode）、assignmentHint（tools. 走工具版措辞，标准库走 _, err := fmt.Println(x) 版）、preloadedPackages、toolsBridgeHelpers 常量；新增四条规则（import 行、:= 重声明、append 参数顺序、cannot use 类型不符）。
+  - internal/codemode/buildhint.go：新增 runtimeHints(output)，把 index out of range / nil map / nil pointer / divide by zero 四类 panic 翻成「缺哪个 guard」并说明 panic 会丢掉未打印的进展。
+  - internal/codemode/codemode.go：errorKind 计算前移到拼装输出之前；panic 已被 generated main 打印时不再重复追加 exit status 1，改为追加 What to change: 段。
+  - internal/codemode/buildhint_resolve_test.go（新增）：11 条断言，覆盖猜助手名、四类包内拼写错、真未知名仍指向 program mode、两类 assignment 措辞、四条新规则、四类 panic 与「无关失败不给提示」。
+- **改动前基线（本机固定口径）**：
+  - ~/.local/share/sweet/logs/codemode.jsonl 全量 1,696 次运行：失败 146 次，其中 build=87（5.1%）、script=54、cancelled=4、timeout=2；build 失败里真实诊断行以 declared and not used 22 条最多，其次 unexpected name X at end of statement（自由文本）约 20 条。
+  - 30 例探针：12 例提示错误或缺失（见「现象」）。
+- **观察指标（固定口径）**：
+  - 主指标：codemode.jsonl 中 error_kind=build 占比；build 失败消息含 What to change: 的比例；undefined: 类失败中改名前误判为 program mode 的条数（应为 0）。
+  - 次指标：error_kind=script 中 panic 类（index/nil map/nil pointer/divide）的条数；同一脚本首次失败到通过的 codemode 调用次数；Script error 在一段失败输出里出现两个不同原因的次数（重复打印应消失）。
+  - 护栏：30 例探针里改动前就正确的 18 例提示文本不得变化；go test ./internal/codemode 与 go test ./... 全绿；非 codemode 工具（bash/edit）的错误文本不得受影响。
+- **改动后结果（探针，同口径即时对比）**：30 例中 12 例已修正——猜助手名 1 例、包内拼写 3 例改为指向真实符号，fmt.Println 赋值 1 例改用标准库措辞，4 例原本无提示的补上修法，3 类 panic 拿到 guard 提示且重复的 exit status 1 消失；其余 18 例输出与改动前一致。
+- **对比方法**：发布后按运行版本分组，取等量级 codemode 调用对比上述指标；30 例探针脚本保留在测试文件里可随时重跑。
