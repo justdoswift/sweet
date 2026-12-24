@@ -291,3 +291,44 @@
   - 护栏：真整文件脚本仍原样编译（TestBuildProgramKeepsCompleteFile）；正文脚本的 buildProgram 输出与改动前逐字节一致（只有判定变化）；go test ./internal/codemode/ 与 justgo go test ./... 全绿。
 - **对比方法**：同模型同任务，比较改动前后 `expected 'package', found` 类错误次数、每千次 codemode 的构建失败率、含该字面量脚本的一次通过率。
 - **改动后结果**：待观察（需发布采集上线样本后回填）。
+
+### OBS-014 · codemode 构建失败提示与 Go 脚本写法补齐
+
+- **状态**：待观察（代码已改、单元与 justgo 相关包测试通过，尚未随构建发布）
+- **登记日期**：2026-12-24
+- **现象**：`~/.local/share/sweet/logs/codemode.jsonl` 241 次运行中 25 次失败（10.4%），其中 build 类 15 次（60%）远多于 script 类 8 次。从会话 trace 抽取真实编译器报错，集中在：`invalid character U+005C`（26 次，shell 命令连同 `\\` 续行与 `$VAR` 被原样贴进语句位置）、全角标点进入标识符（16 次，`U+FF1A`/`U+FF0C`/`U+300C` 等）、`declared and not used`（4 次）、`undefined: shq/absI/timeNowUnix/png`（猜 helper 名）、`multiple-value tools.ShErr(...) in single-value context`（2 次）、`unknown field RunInBackground in struct literal of type tools.BashArgs`（1 次）。失败消息只报出字符与位置，不给「该怎么改」。
+- **改动位置**（justgo 仓库，均未提交）：
+  - `internal/codemode/buildhint.go`（新增）：`buildHints` 把 7 类编译器报错映射成可执行修法，最多 3 条；覆盖反斜杠/裸 `$` 自由文本、全角标点、rune 字面量、未使用变量、`returns 2 values`、`outside function body`、`possibly missing comma or )`、`unknown field`、`undefined:`（指向 program mode）。
+  - `internal/codemode/program.go`：`explainBuildError` 在保留编译器原文与行号映射的基础上追加 `What to change:` 段。
+  - `internal/codemode/tools_template.go.txt`：新增 `Shq(s)`、`TrySh(cmd)`、`Contains(s, sub)`；`BashArgs` 增加 `RunInBackground`（`json:"-"`，`Bash` 内折到 `Background`）以吸收常见猜名。
+  - `internal/harness/codemode_prompt.go`：`codemodeDescription` 与系统提示的 codemode 段补「六件事必然编译失败」（自由文本须进字符串、未使用即错误、单引号是 rune、ShErr 两个返回值、无 import 块、结构体字段严格），并写明 program mode 的触发方式与预置包清单。
+  - `internal/codemode/buildhint_test.go`（新增）：8 个真实报错类各一条断言，另有限长与「不误报」用例。
+- **改动前基线（A/B 语料，`/tmp` 双树 HEAD vs 改动，2026-12 本机）**：14 例固定语料（4 例正常脚本、4 例新增能力、6 例必然失败写法）单次运行，HEAD 失败 10 例、失败时带可执行提示 0 例；真实历史数据口径见「现象」的 25/241 与各类报错计数。
+- **观察指标（固定口径）**：
+  - 主指标：`codemode.jsonl` 中 `failed=true` 占比，按 `error_kind`（build/script/timeout/cancelled）拆分；同一脚本从首次失败到通过所需的 codemode 调用次数；build 失败消息中含 `What to change:` 的比例。
+  - 次指标：`error_kind=build` 按 `script_bytes` 分桶失败率；失败脚本的 `error` 字段按上述类别（自由文本/全角标点/未使用变量/猜 helper/猜字段）计数。
+  - 护栏：任务成功/失败/未完成数；`edit`、`bash` 等其它工具的失败分类不得变化；请求数与成本不异常上升；同口径语料 A/B 中「两边都成功的用例」必须全部仍成功（本次 14 例失败 10→6，减少的 4 例均为新增 helper 生效，6 例故意写错全部拿到提示）。
+- **对比方法**：只读扫描 `~/.local/share/sweet/logs/codemode.jsonl` 与 trace，按发布后的运行版本为界，取等量级调用对比改动前基线；重跑同一 14 例语料脚本做回归。
+- **已知遗留**：`codemode.jsonl` 的 `Error` 字段自提交 fcbe3df 起才记录，历史失败缺少原文，类别统计需从 trace 反查；plan F2（提示词版本可选）与本项无关，仍未做。
+- **改动后结果**：待观察（需发布采集上线样本后回填）。
+
+### OBS-015 · codemode 失败按工具归类，不再被脚本输出里的文本带偏
+
+- **状态**：待观察（代码已改、含 8 条断言的新测试与 Sweet 全量测试通过，尚未随构建发布）
+- **登记日期**：2026-12-24
+- **现象**：`classifyFailure` 的通用文本规则（`exit code 1`、`--- FAIL`、`fail\t`、`build failed`）排在 codemode 分支之前。codemode 的失败正文必然包含它所跑命令的输出，于是脚本本身没写错、只是命令返回非零的调用被判成 `verification_failed`（正确应是 `script_error`）；含 `no such file` 之类的被判成 `environment`。抽样确认：一条判成 `verification_failed` 的记录，正文是脚本跑 `sed` 返回 `[exit code 1]`，与「测试或构建没通过」毫无关系。
+- **改动位置**：
+  - Sweet `cmd/sweet/trace_ops.go`：把 `tool:codemode` 的两个分支提到 validation/environment/verification_failed 之前——先判 `isCodemodeBuildError` 得 `script_build_error`，其余 codemode 一律 `script_error`；通用文本规则只对非 codemode 工具生效。
+  - Sweet `cmd/sweet/trace_ops_test.go`：新增 `TestClassifyFailureDecidesCodemodeByTool`（8 例），固定「codemode 按 kind 判、bash 的 verification/environment 不受影响、codemode 的 timeout 与 abort 仍优先」。
+  - Sweet `sweet/rpc.go`：`Version` 0.0.60 → 0.0.62（源码此前落后于本机已装的 0.0.61，跳过 0.0.61 以免版本号倒退造成统口径断档）。
+- **改动前基线（按 Sweet 版本划分，`summary.jsonl` 按 `trace_file` 去重取最后一条快照，2026-12 本机）**：
+  - 0.0.61：56 个会话，codemode 调用 1985 次，失败 154 次（7.8%）；分类 `script_error=125`、`verification_failed=24`、`environment=4`、`user_aborted=2`、`timeout=1`。
+  - 误分类规模：24/154 ≈ 15.6% 的 codemode 失败被记成了「测试或构建没通过」。
+  - 注：`summary.jsonl` 每条是会话级累计快照、同一 trace 会反复写入，必须去重后再累加，否则调用数会虚高约两个数量级（未去重时读到 159483 次）。
+- **观察指标（固定口径）**：
+  - 主指标：按版本划分的 `tool/codemode` 失败率与 `failure_kinds` 构成；`verification_failed`、`environment` 在 codemode 上的计数应趋近 0。
+  - 次指标：`script_build_error` 在 codemode 失败中的占比（与 OBS-014 的构建错误提示配合观察）。
+  - 护栏：`tool/bash`、`tool/edit` 的 `verification_failed` / `environment` 计数不得变化；`timeout`、`user_aborted` 在 codemode 上不得被夺走；Sweet `go test ./cmd/sweet ./sweet` 全绿。
+- **A/B 验证（同口径回放）**：以 `summary.jsonl` 去重后的 104 条真实失败样本回放新旧两版分类逻辑，`changed=20`；旧版 `verification_failed=17`、`environment=3`，新版两者归零、`script_error` 29→49；`script_build_error=48`、`provider_error=6`、`timeout=1` 不变。新旧两版均未改变非 codemode 工具的分类。
+- **对比方法**：发布 0.0.62 后按 `version` 字段分组，用同一去重脚本输出各版本调用数、失败率与分类构成；0.0.61 为改动前基线，0.0.62 起为改动后。
+- **改动后结果**：待观察（需发布 0.0.62 并采集上线样本后回填）。
