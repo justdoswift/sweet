@@ -252,3 +252,23 @@
   - 护栏：打点不改变脚本行为与输出文本；codemode.jsonl 写入失败不影响脚本执行；go test ./internal/codemode/ ./internal/harness/ 全绿；测试进程不写真实用户日志。
 - **对比方法**：以同一模型、同一批典型脚本（含一次冷缓存首次运行）对比打点前后的 total_ms 与失败率，确认打点本身没有引入可测量开销；后续优化（复用构建目录、精简 prelude 导入）落地后，用同一口径比较 build_ms 与 total_ms 变化。
 - **改动后结果**：待观察（需发布采集上线样本后回填）。
+
+### OBS-012 · codemode 整文件判定改为解析包声明（修复脚本文本被误判为完整 Go 文件）
+
+- **状态**：待观察（代码已改、单元与 justgo 全量测试通过，尚未随构建发布）
+- **登记日期**：2026-12-24
+- **现象**：脚本里任何位置出现 `package main` 这段文本（grep 模式、要写入的文件内容、注释、python 脚本里的字符串），整个脚本就被当成完整 Go 文件编译，报 `main.go:1:1: expected 'package', found xxx`，与脚本真实内容无关，模型只能靠猜。
+- **改动位置**（justgo 仓库）：
+  - internal/codemode/program.go：`buildProgram` 的判定由 `strings.Contains(body, "package main")` 改为 `isCompleteFile`（用 go/parser 的 PackageClauseOnly 解析包声明，且包名必须为 main）；新增 `preludeLines`，`buildProgram` 改为返回 `(prog, isFile)`；新增 `explainBuildError`（正文模式把编译器行号减去 prelude 行数映射回脚本行，并说明脚本作为函数体运行、只能写语句）。
+  - internal/codemode/codemode.go：调用点改为两返回值，写 main.go 用 `prog`；构建失败的错误文本经 `explainBuildError` 处理。
+  - internal/codemode/program_test.go：新增 TestBuildProgramTreatsMentionedPackageClauseAsBody（字符串/命令/注释里出现该文本仍按正文）、TestBuildProgramKeepsCompleteFile（真整文件原样编译）、TestExplainBuildErrorMapsBodyLines（行号映射与模式提示）。
+- **改动前基线（本机，2026-12-24）**：
+  - 同一会话内连续复现 4 次误判（grep 模式、sed 命令、python print、文档片段），报错都是 `main.go:1:1: expected 'package', found X`。
+  - `~/.local/share/sweet/logs/*.jsonl`（44 个文件）：Script failed 出现 2,156 次，该字面量出现 141 次；可抽到 5 条 `# codemode` 开头的同类构建错误。
+  - 提示词侧约束无效：codemode_prompt.go 与 docs/codemode.md 明确写「可以交完整 Go 文件」，~/AGENTS.md 与 ~/.pi/agent/APPEND_SYSTEM.md 没有任何相关限制。
+- **观察指标（固定口径）**：
+  - 主指标：Script failed to build 中报错首行为 `expected 'package', found ...` 的次数与占比；按 script_bytes 分桶的构建失败率。
+  - 次指标：正文模式构建失败文本里出现 `script line N` 的比例（行号映射生效）；同一脚本从首次失败到通过所需的 codemode 调用次数。
+  - 护栏：真整文件脚本仍原样编译（TestBuildProgramKeepsCompleteFile）；正文脚本的 buildProgram 输出与改动前逐字节一致（只有判定变化）；go test ./internal/codemode/ 与 justgo go test ./... 全绿。
+- **对比方法**：同模型同任务，比较改动前后 `expected 'package', found` 类错误次数、每千次 codemode 的构建失败率、含该字面量脚本的一次通过率。
+- **改动后结果**：待观察（需发布采集上线样本后回填）。
