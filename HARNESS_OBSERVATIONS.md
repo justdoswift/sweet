@@ -155,3 +155,100 @@
   - 护栏：正常异常（quota/billing、content_filter、context overflow、user_aborted、普通 4xx/工具错误）不得被误判重试；自动重试次数不超过 Pi `retry.maxRetries`；最终失败时错误信息仍可见；请求数/token/成本不因误判显著增加。
 - **对比方法**：只读扫描 `~/.local/share/sweet/logs/summary.jsonl` 及对应 trace / Pi session，统计该类 provider_error 次数与 `auto_retry_end` 恢复率，按同模型同口径比较改动前后；未见足够上线后样本前保持待观察。
 - **改动后结果**：待观察（待发布并采集上线后样本后回填）。
+
+### OBS-008 · codemode.mode=only 提示词缺陷修复（tools 段、批处理指引、签名与参数名）
+
+- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **登记日期**：2026-12-24
+- **改动位置**（justgo 仓库 `~/Documents/coolweb/justgo`）：
+  - `internal/harness/harness.go`：`ApplyPrompt` 里补 `opts.ToolSnippets["codemode"]` 与 `opts.ToolGuidelines["codemode"]`。此前 codemode.mode=only（FHT 与 Gexi 实际配置 `{"codemode":{"mode":"only"},"defaultTools":["+codemode"]}`）下 `<tools>` 段渲染成 `(none)`，模型看不到任何工具；`<rules>` 也缺 pi 的批处理指引。
+  - `internal/harness/tools_codemode.go`：`goSignature` 改为用可编译示例输出真实字段名（`BashArgs{Command:...}`、`EditArgs{Edits: []tools.EditItem{{OldText:..., NewText:...}}}`），此前只输出必填字段且值为 `...`，模型看不到字段名。
+  - `internal/harness/codemode_prompt.go` 与 `docs/codemode.md`：`tools.EditText(path, old, new)` 改为真实参数名 `oldText, newText`（`new` 是 Go 内置名，模型照抄后报 `new (built-in) must be called`）。
+  - `internal/harness/guidance.go`：`full suite` 补回 `full test suite`（与 pi 提示词逐字一致）。
+  - 回归测试：`internal/prompt/codemode_only_test.go`（tools/rules 段）、`internal/harness/codemode_only_test.go`（走 ApplyPrompt 完整链路，断言 `<codemode>` 段与带字段名签名）。提交 f180c6e、b2e523c、5b1be7d。
+- **改动前基线（2026-12-24，FHT mvcc-lsm-compaction，同模型 magpie/openkodo/deepseek-v4.1-flash-1214，同镜像，无 pi-subagents）**：
+  - 提示词实测（假 provider 捕获 system prompt）：pi 15720B，justgo 9653B；justgo `<tools>` 段为 `(none)`，pi 为 `- codemode: Run JavaScript that calls other tools`；justgo `<rules>` 缺 pi 的 `Use codemode to batch independent tool calls ...` 一行；justgo `<codemode>` 段 1554B（签名带 `...`），pi 5544B（含完整类型声明）。
+  - FHT 通过率：pi 2/5、justgo 0/5（Fisher p=0.444）；累计（含修复后两次各 3 个样本）pi 3/11、justgo 3/11（p=1.000）。
+  - 统计口径：`summary.jsonl` 的 `input_tokens`/`cache_read`/`cost_usd`。
+- **观察指标（固定口径）**：
+  - 主指标：codemode.mode=only 下 FHT 任务通过率；prompt 捕获对比（pi vs justgo 各段字节数与 `<tools>`/`<rules>` 内容）；trace 中 Go 编译错误次数（`undefined: old`、`new (built-in) must be called`、`cannot use ctx ... as string value`）。
+  - 护栏：正常 direct-tool 模式下 `<tools>` 仍列 read/bash/edit/write（不回退）；`JUSTGO_NO_HARNESS=1` 的 golden 提示词与 pi 1.11.0 逐字一致不被破坏；`go test ./...` 全绿。
+- **对比方法**：同任务同模型各跑 3 个样本，逐 trial 读取 `verifier/reward.txt` 与 `verifier/ctrf.json` 对比通过率与失败测试集合；prompt 用假 provider 本地捕获后逐段 diff。
+- **改动后结果**：修复后两次 A/B（各 3 样本，无 pi-subagents）：第一次 pi 0/3、justgo 1/3；第二次（含 EditText 与 full test suite 修正）pi 1/3、justgo 2/3。累计 pi 3/11、justgo 3/11（p=1.000），无统计显著差异；失败测试集合两边一致（4 条多版本发布测试），justgo 剩余失败为 `test_flush_storage_budget_rejects_keep_every_version`。待更多样本与上线后数据回填。
+
+
+### OBS-009 · 通用研究方法论补充（权威来源 / 时点事实）
+
+- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **登记日期**：2026-12-24
+- **改动位置**（justgo 仓库 `~/Documents/coolweb/justgo`）：
+  - `internal/harness/guidance.go`：新增 `researchGuidance` 通用段落；不包含任何任务名或站点名。四要点：优先一手权威源（上游仓库自有历史/标签/release、官方文档或 API、带日期存档），镜像/派生导出常丢历史，一条路不通不代表事实不可得；按题面时点锚定版本并逐字套用入选/计分条件；先看环境自带的版本/文档/缓存线索；直接证据未穷尽前不要用发布日期等代理推断替代，若只能推断要校验并说明假设。
+  - `internal/harness/harness.go`：`ApplyPrompt` 注入 `opts.Sections["sweet_research"] = researchGuidance`（渲染为 `<sweet_research>`）。
+  - `internal/harness/harness_test.go`：`TestApplyPromptAddsSectionsAndToolGuidance` 增加 `sweet_research` 断言。
+- **改动前基线（2026-12-24，FHT batch10，justgo，同模型 magpie/openkodo/deepseek-v4.1-flash-1214）**：
+  - mteb-leaderboard 0/1：模型只查 HF 数据集镜像 `mteb/results`（历史被压平至 2026-06）与 Wayback（Gradio 空壳），未试官方 GitHub `embeddings-benchmark/results` 历史 commit（参考解 `c0fd3271` 仍在），最终按模型发布日期推断得 `Qwen/Qwen3-Embedding-8B`，期望 `GritLM/GritLM-7B`；耗时 ~735s，成本 $0.02664。
+  - 同批其余 4 题：fix-git 1.0、prove-plus-comm 1.0、constraints-scheduling 1.0、kv-store-grpc 1.0。
+  - 参考解路径本地实测可达：`git clone --filter=blob:none --no-checkout https://github.com/embeddings-benchmark/results` 10s 内得到 914 commits，`git cat-file -t c0fd3271442f8c0c839084a109fede85c8514dab` 为 commit。
+  - 统计口径：`result.json` 的 `stats.evals[].metrics[].mean`、`n_input_tokens`、`n_cache_tokens`、`n_output_tokens`、`cost_usd`；verifier 的 `test-stdout.txt`。
+- **观察指标（固定口径）**：
+  - 主指标：同 5 题批次 FHT 通过率；mteb-leaderboard 单题重跑 reward；trace 中"只查镜像即下结论/用代理推断替代直接证据"的回合数；单题耗时与成本。
+  - 护栏：提示词不含任务特定词汇（MTEB/leaderboard/GitHub/GritLM 等）；`JUSTGO_NO_HARNESS=1` golden 提示词与 pi 1.11.0 逐字一致（`internal/e2e` 通过）；`go test ./...` 全绿；提示词长度增幅可控（<1KB）；其它题通过率不下降。
+- **对比方法**：重跑 mteb-leaderboard 验证是否改为优先查上游 GitHub 仓库历史；后续同批 5 题对比通过率与 trace 步骤/成本。
+- **改动后结果**：2026-12-24 重跑 `mteb-leaderboard`（jobs/batch10-3c-mteb-leaderboard，同模型/镜像，T=5400s）reward **1.0**（改前 0.0）；耗时 879s（改前 ~735s），成本 $0.025654（改前 $0.02664），in 713,911 / cache 651,328 / out 23,854；验证 2/2 通过。trace：模型改为查上游 GitHub `embeddings-benchmark/results`，定位 2025-08-29 commit `71f6b625`，核对 2025-08 版 mteb 的 SEB 28 任务清单，下载 423 个结果 JSON 算 Mean (Task) 得 `GritLM/GritLM-7B`（0.633~0.640），写入 `/app/result.txt`。同批其余 4 题未重跑；后续继续观察其它题通过率与步数是否受影响。
+
+
+### OBS-010 · bash 默认超时收紧 60s 与通用搜索/扫描引导
+
+- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **登记日期**：2026-12-24
+- **改动位置**（Sweet 仓库 `~/Documents/coolweb/Sweet`）：
+  - `sweet/harness/extensions/sweet-tools.ts`：`DEFAULT_TIMEOUT_S` 300→60（仍可由 `SWEET_BASH_TIMEOUT`/`OPPI_BASH_TIMEOUT` 覆盖，`timeout` 与 `background: true` 不变）；超时 note 带上截断后的命令摘要（最多 160 字符）；bash 的 promptGuidelines 增加通用引导：源码搜索限定仓库/目录并排除 node_modules/target/dist/.git、禁止对家目录递归 grep、数据库/缓存优先精确 key/条件、必须全量扫描时加 count/timeout 上限、慢命令加 timeout 或 background 且与快查询分开。
+  - `sweet/harness/extensions/sweet-codemode-timeout.ts`：默认常量/注释同步 60s。
+  - `sweet/harness_sweet_tools_test.go`：系统提示断言改为 Stopped after 60s；`README.md` 同步说明。
+- **改动前基线（2026-12-24 本会话实测，两起卡顿）**：
+  - 事件 1：ZSFP-1300 排查中 `redis-cli --scan --pattern '*...*'`（默认 db0、未带 --count/timeout）把 codemode 一步拖到界面 10 分 29 秒，300 秒超时终止；实测 PG Redis 192.168.7.134:6379：db0 157,659 key、单进程 RTT 均值 11.86ms，`--scan` 默认 COUNT 10 需约 1.58 万次往返（>190s，实测 8s 未扫完），带 `--count 1000` 全库 1.6s，目标缓存在 db8 仅 95 key（精确 HGET 毫秒级）。
+  - 事件 2：查 SOURCE 文档时 `grep -rln queryDrawerRegister ~/Desktop ~/Documents ~/Downloads /Users/gepeng/gitlab` 把 codemode 一步拖到界面 4 分 57 秒、300 秒超时终止；实测目录体量：Desktop 2.0G/708 文件、Downloads 5.1G/32,431、Documents 77G/991,300、gitlab 11G/84,851，合计约 95GB/110 万文件；`| grep -v node_modules` 只是过滤输出，不阻止 grep 读取 node_modules/target/dist/.git 与二进制文件。
+  - 固定统计口径：`~/.local/share/sweet/logs/summary.jsonl` 与非空 trace 中单次 bash/codemode 工具调用耗时 ≥60s、≥300s 的次数与占比；超时调用的命令类型（redis-cli --scan、grep -r 大目录、其他）；单次工具耗时 p50/p90/p95/max。
+- **观察指标（固定口径）**：
+  - 主指标：≥60s 与 ≥300s 的 bash/codemode 调用次数、占比、总耗时；超时命令里无界扫描/大目录 grep 的计数；单次工具耗时分位。
+  - 护栏：任务成功/失败/未完成数、需关注失败/试错失败/中断分类、请求数与成本不异常上升；正常 <60s 命令不被误杀；显式 timeout、background、SWEET_BASH_TIMEOUT 覆盖仍可用；`go test ./sweet` 相关用例通过。
+- **对比方法**：改动版本实际启用后的会话（以运行版本/安装时间为界）与上述 2026-12-24 会话基线对比，同模型同扫描脚本同字段同时间窗口口径，输出原始数据与对比图；未达足够样本前保持待观察，不删除基线。
+- **改动后结果**：待观察（待发布并采集上线后样本后回填）。
+
+
+### OBS-010 · codemode 脚本体不再加 tab 缩进（修复多行原始字符串被污染）
+
+- **状态**：待观察（代码已改，未发布）
+- **登记日期**：2026-12-24
+- **改动位置**（justgo 仓库）：
+  - `internal/codemode/program.go`：`buildProgram` 不再给脚本体每行加 `\t` 缩进，直接原样嵌入 `func codemodeBody() {`。此前给每行加 tab 会把多行 Go 原始字符串（反引号）内容每行也加上 tab，导致脚本写出的 Python 文件、bash heredoc 内容每行带 tab 前缀（kv-store-grpc 第一次 server.py IndentationError、mteb-leaderboard 重跑时反复抱怨写文件带 tab）。
+  - `internal/codemode/program_test.go`：新增回归测试 `TestBuildProgramPreservesRawStringContent`。
+- **改动前基线（2026-12-24，FHT batch10）**：
+  - kv-store-grpc：模型用多行字符串写 `server.py` 报 `IndentationError`，改用 shell heredoc 后同样每行带 tab，折腾多轮。
+  - mteb-leaderboard 重跑 `batch10-3b`：模型多次报「文件每行被加了 tab 前缀」，连 heredoc 也受影响。
+  - 根因复现：`buildProgram` 对 body 逐行 `WriteString("\t")`，原始字符串内换行同样被加前缀。
+- **观察指标（固定口径）**：
+  - 主指标：trace 中「IndentationError / 文件每行带 tab / 写入内容被加前缀」类错误次数（`Script error` / `Script failed` 文本匹配 `IndentationError`、`tab`、`prefix`）；单题步数/耗时。
+  - 护栏：`buildProgram` 输出仍能编译通过（全部 codemode 测试）；`go test ./...` 全绿；行为与 pi 的 JS codemode 写入语义一致。
+- **对比方法**：同任务同模型对比修复前后该错误次数与耗时；重跑 kv-store-grpc / mteb-leaderboard 验证。
+- **改动后结果**：2026-12-24 重跑 mteb-leaderboard `batch10-3c`（使用含本修复的 linux justgo，提交 17dcf5b）全程未再出现文件每行带 tab / IndentationError；此前 `batch10-3b` 反复被此 bug 拖住（修复后弃用并重跑）。kv-store-grpc 未在修复后重跑，仍待观察。
+
+### OBS-011 · codemode 分阶段打点（build / run / tool wait 拆分，写入 codemode.jsonl）
+
+- **状态**：待观察（代码已改并跑通单元测试，尚未随构建发布）
+- **登记日期**：2026-12-24
+- **改动位置**（justgo 仓库）：
+  - internal/codemode/stats.go（新增）：每次 codemode 调用追加一行 JSON 到 $SWEET_LOG_DIR/codemode.jsonl（未设置时落在 ~/.local/share/sweet/logs/codemode.jsonl），字段为 at, script_bytes, toolchain, build_ms, run_ms, tool_calls, tool_wait_ms, total_ms, output_bytes, failed, error_kind, timeout_ms。JUSTGO_CODEMODE_STATS 可覆盖路径，off 关闭。
+  - internal/codemode/codemode.go：Result 增加 BuildTime/RunTime/ToolCalls/ToolWait/Toolchain；Run() 分别计时构建与运行、累计桥接工具调用次数与等待时长；构建失败也写一行（error_kind=build）。
+  - internal/harness/tools_codemode.go：上述字段进 tools.Result.Details（buildMs, runMs, toolCalls, toolWaitMs, toolchain, scriptBytes）。
+  - internal/codemode/main_test.go（新增）：测试进程默认把 stats 关掉，避免 go test 写入真实日志。
+  - internal/codemode/stats_test.go（新增）：校验单次运行写一行、字段自洽、off 开关与默认路径。
+- **改动前的实测基线（本机，2026-12-24，单独基准脚本）**：
+  - 热构建 0.19–0.24s（内置工具链），系统 go 热构建 0.18–0.22s，冷缓存构建 2.75s。
+  - 结论：编译不是主要开销；此前只能看到混合的 Script completed in X.XXs，无法区分慢在构建、脚本本身，还是脚本等工具。
+- **观察指标（固定口径）**：
+  - 主指标：codemode.jsonl 中 build_ms、run_ms、tool_wait_ms、total_ms 的 p50/p90/p95/max，以及 tool_wait_ms/total_ms 占比。
+  - 次指标：toolchain 分布（bundled vs path）、failed/error_kind 计数（build/timeout/cancelled/script）、script_bytes 与 run_ms 的关系。
+  - 护栏：打点不改变脚本行为与输出文本；codemode.jsonl 写入失败不影响脚本执行；go test ./internal/codemode/ ./internal/harness/ 全绿；测试进程不写真实用户日志。
+- **对比方法**：以同一模型、同一批典型脚本（含一次冷缓存首次运行）对比打点前后的 total_ms 与失败率，确认打点本身没有引入可测量开销；后续优化（复用构建目录、精简 prelude 导入）落地后，用同一口径比较 build_ms 与 total_ms 变化。
+- **改动后结果**：待观察（需发布采集上线样本后回填）。
