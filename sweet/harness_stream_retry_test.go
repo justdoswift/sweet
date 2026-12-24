@@ -177,6 +177,32 @@ func TestStreamRetryExtensionRetriesMalformedSSEJSON(t *testing.T) {
 	}
 }
 
+// TestStreamRetryExtensionRetriesUnavailableModel covers a gateway that
+// answers 200 and reports in the body that the routed model is momentarily
+// unloaded ("This model is unavailable right now. Please retry in a moment or
+// switch models."). Pi's classifier does not recognize that wording, so without
+// the rewrite the turn ends and the user has to resend by hand.
+func TestStreamRetryExtensionRetriesUnavailableModel(t *testing.T) {
+	f := newFakeStreamProvider(t, func(n int, w http.ResponseWriter, flusher http.Flusher) {
+		if n == 0 {
+			writeSSEData(w, flusher, `{"error":{"message":"This model is unavailable right now. Please retry in a moment or switch models.","type":"unavailable_model"}}`)
+			return
+		}
+		writeGoodStream(w, flusher, "done")
+	})
+	out := runStreamRetryPrompt(t, f)
+	if len(out.requests) != 2 {
+		t.Fatalf("requests = %d, want 2 (one automatic retry after an unavailable model); errors=%q final=%q", len(out.requests), out.errors, out.finalText)
+	}
+	errText := strings.Join(out.errors, "\n")
+	if !strings.Contains(strings.ToLower(errText), "unavailable") {
+		t.Fatalf("errors = %q, want the unavailable model error reported", out.errors)
+	}
+	if !strings.Contains(out.finalText, "done") {
+		t.Fatalf("final text = %q, want the retried reply", out.finalText)
+	}
+}
+
 // TestStreamRetryExtensionRetriesMissingFinishReason covers a stream that
 // closes without any choice finish_reason: the reply has no stop, and Pi must
 // classify it as retryable rather than accepting the truncated response.

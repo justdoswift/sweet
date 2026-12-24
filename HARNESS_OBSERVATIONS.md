@@ -253,6 +253,25 @@
 - **对比方法**：以同一模型、同一批典型脚本（含一次冷缓存首次运行）对比打点前后的 total_ms 与失败率，确认打点本身没有引入可测量开销；后续优化（复用构建目录、精简 prelude 导入）落地后，用同一口径比较 build_ms 与 total_ms 变化。
 - **改动后结果**：待观察（需发布采集上线样本后回填）。
 
+### OBS-013 · 模型不可用（unavailable model）报错自动重试
+
+- **状态**：待观察（代码已改、单元与整仓测试通过，尚未随构建发布）
+- **登记日期**：2026-12-24
+- **现象**：网关以 200 返回错误正文，assistant 消息 `stopReason=error`、`errorMessage="This model is unavailable right now. Please retry in a moment or switch models."`。该失败既不在 Pi 的 `RETRYABLE_PROVIDER_ERROR_PATTERN`（只认 `provider ... temporarily unavailable`、`provider returned an error` 等），也不在 justgo 的 `transientPattern` 内；且它以成功返回路径到达，绕过了只挂在 `err != nil` 分支的重试判定，于是本轮直接结束、等用户手动重发。
+- **改动位置**：
+  - justgo `internal/harness/retry.go`：`transientPattern` 补 `model is (currently |temporarily )?unavailable`、`model not (currently )?available`、`no available (model|provider)`、`please retry in a moment`；`internal/harness/retry_test.go` 补对应用例。
+  - justgo `internal/agent/agent.go`：成功返回路径上 `msg.StopReason == "error"` 且 `TransientProviderError(msg.ErrorMessage)` 时，与错误路径共用 `providerRetries`/`MaxProviderRetries`/`RetryBackoff` 预算，发 `retry` 事件后 `continue`。
+  - Sweet `sweet/harness/extensions/sweet-stream-retry.ts`：新增 `UNLOADED_MODEL` 正则，把该文案改写成 Pi 认得的 `Provider returned an error: stream interrupted (...)`，交给 Pi 自身重试预算处理；`sweet/harness_stream_retry_test.go` 新增 `TestStreamRetryExtensionRetriesUnavailableModel`（真实 pi + 假 provider）。
+- **改动前基线（2026-12-24，Sweet 0.0.61 运行 pi 1.11.0，summary.jsonl 全部会话）**：
+  - 该文案在 `summary.jsonl` 与 trace 中共出现 25 次，全部未触发 `auto_retry_start`；对应 `request`/`turn` 各记 1 次 `provider_error`，单次请求耗时约 40.7s、0 token、未产生回复。
+  - 需关注失败分类中 `provider_error` 2 次；用户被迫手动“继续”恢复（本次会话 698s 处的 `user_steer`）。
+- **观察指标（固定口径）**：
+  - 主指标：`provider_error` 中命中 unavailable 文案的次数；命中后 `auto_retry_start`/`auto_retry_end(success=true)` 的比例；用户随后手动发“继续”的次数。
+  - 护栏：quota/billing/auth/content-filter/context-length/aborted 不得被误判重试；重试次数不超过 `MaxProviderRetries`（3）；已恢复失败计入 `recovered` 而非 `failures`；请求数与成本不异常上升；`go test ./internal/...`（justgo）与 `go test ./sweet ./cmd/sweet`（Sweet）全绿。
+- **对比方法**：只读扫描 `~/.local/share/sweet/logs/summary.jsonl` 与 trace 的 `message_end`/`auto_retry_*`，按同模型同口径比较改动前后命中次数与恢复率；样本不足时保持待观察。
+- **本地验证**：反向验证确认测试有效——撤回 Sweet 扩展的 `UNLOADED_MODEL` 判定后 `TestStreamRetryExtensionRetriesUnavailableModel` 报 `requests = 1, want 2` 失败，恢复后通过。
+- **改动后结果**：待观察（需发布采集上线样本后回填）。
+
 ### OBS-012 · codemode 整文件判定改为解析包声明（修复脚本文本被误判为完整 Go 文件）
 
 - **状态**：待观察（代码已改、单元与 justgo 全量测试通过，尚未随构建发布）

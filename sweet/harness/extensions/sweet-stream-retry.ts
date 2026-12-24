@@ -12,6 +12,12 @@
 // provider errors are left untouched.
 
 const RETRY_PREFIX = "Provider returned an error: stream interrupted (";
+// UNLOADED_MODEL is a gateway answering 200 with an error message because the
+// routed model was momentarily unloaded: "This model is unavailable right now.
+// Please retry in a moment or switch models." Pi's classifier only retries
+// "provider ... temporarily unavailable", so the wording has to be rewritten.
+const UNLOADED_MODEL = /model (?:is )?(?:currently |temporarily )?unavailable|model not (?:currently )?available|no available (?:model|provider)/i;
+
 const TRUNCATED_STREAM =
 	/malformed server-sent event JSON|malformed newline-delimited JSON|stream ended without finish_reason|stream ended before message_stop|stream ended before a terminal response event/i;
 
@@ -19,7 +25,7 @@ function isTruncatedStreamError(msg: any): boolean {
 	if (!msg || msg.role !== "assistant" || msg.stopReason !== "error") return false;
 	const errorMessage = String(msg.errorMessage ?? "");
 	if (!errorMessage || errorMessage.startsWith(RETRY_PREFIX)) return false;
-	return TRUNCATED_STREAM.test(errorMessage);
+	return TRUNCATED_STREAM.test(errorMessage) || UNLOADED_MODEL.test(errorMessage);
 }
 
 export default function (pi: any) {

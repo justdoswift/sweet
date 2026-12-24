@@ -383,6 +383,15 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	interrupt := make(chan os.Signal, 1)
 	signal.Notify(interrupt, os.Interrupt)
 	defer signal.Stop(interrupt)
+	// Pi treats SIGHUP as an orderly shutdown with exit code 129 and forces the
+	// exit on a repeating signal. Sweet does the same: a hung-up pane must still
+	// settle its turn and close its trace, or it looks like a session that
+	// vanished without a record.
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	defer signal.Stop(hangup)
+	hungUp := false
+	exitCode := 0
 
 	// SGR mouse reporting: clicks toggle the pinned tool group and the wheel
 	// scrolls the transcript.
@@ -424,6 +433,20 @@ func runTUI(client *sweet.Client, fusion bool) int {
 			} else {
 				t.quit = true
 			}
+		case <-hangup:
+			exitCode = 129
+			if hungUp {
+				// The first hangup is still settling; waiting again could trap the
+				// process, so a repeat forces the exit.
+				t.quit = true
+				break
+			}
+			hungUp = true
+			t.trace.note("hangup", map[string]any{"busy": t.busy})
+			if t.busy || t.compacting {
+				t.abort()
+			}
+			t.quit = true
 		case <-shimmer.C:
 			if !t.shimmerActive() {
 				continue
@@ -448,7 +471,7 @@ func runTUI(client *sweet.Client, fusion bool) int {
 		}
 	}
 	reportGexiEvent("session.end", "", t.sessionID)
-	return 0
+	return exitCode
 }
 
 func cwdAndBranch() (string, string) {
