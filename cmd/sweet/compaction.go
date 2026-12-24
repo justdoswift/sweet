@@ -9,6 +9,13 @@ import (
 	"github.com/justdoswift/sweet/sweet"
 )
 
+// compactRPCBudget bounds how long the TUI waits for the compact RPC. The
+// runtime gives the summarization request up to 15 minutes for a very large
+// history, so the client must not give up before that: a shorter timeout would
+// report a failure for a compaction that actually succeeded, and the late
+// response is already discarded by then.
+const compactRPCBudget = 16 * time.Minute
+
 // queuedPrompt is a message submitted while compaction was running. It keeps
 // both the text and image attachments so it can be withdrawn back into the
 // composer unchanged or sent as a normal prompt later.
@@ -215,7 +222,7 @@ func (t *tui) requestAutoCompaction() {
 	t.contextKnown = false
 	t.trace.note("auto_compact_request", map[string]any{"context_percent": percent, "threshold_percent": t.autoCompactPercent})
 	t.addSlashNote(fmt.Sprintf("自动压缩：上下文 %d%%，阈值 %d%%", percent, t.autoCompactPercent))
-	t.callSlash("compact", map[string]any{"type": "compact"}, 120*time.Second, "auto")
+	t.callSlash("compact", map[string]any{"type": "compact"}, compactRPCBudget, "auto")
 }
 
 // compactionStatusSpans replaces the context percentage on the composer's

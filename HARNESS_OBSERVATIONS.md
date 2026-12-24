@@ -377,3 +377,23 @@
   - 规则 1 行为证据：同一题在新版里后台装 R 的同时并行写实现（原话 R is installing in the background. Meanwhile I will write the implementation.），基线则是 13 turn 中 5 次重复 still-installing 空等。
   - 不稳定题：circuit-fibsqrt 三轮为 758s 通过 / 1057s 失败 / 1200s 超时失败，两轮新版都更慢；n=1 下无法区分采样方差与规则副作用，需 -k 3 复核。
   - 结论：规则 1、2 保留（通过数不降、成本反降、有行为证据）；规则 3+5 已撤除（无收益、+19% token）。所有通过率结论在 -k 1 下方差过大，不足以下最终判断。
+### OBS-018 · 压缩卡死：补 compaction_start/end 事件 + 压缩请求超时上限
+
+- **状态**：待观察（代码已改、未发布）
+- **登记日期**：2026-12-24
+- **现象**：TUI 压缩完成后一直显示「✻ 正在压缩 · 3002秒」，待发消息卡在「压缩完成后发送」不动，但上下文实际已压缩成功（提示「上下文已压缩 · 压缩前 230421 词元」）。
+- **根因（证据）**：
+  - Sweet 只在收到 compaction_end 时清除 compacting 状态并放行队列（cmd/sweet/compaction.go finishCompaction）；/compact 成功分支只重置了词元计数。
+  - sweet-go（justgo）从不发 compaction_start / compaction_end：部署二进制 strings 计数为 0，而 pi 二进制为 4/7。故压缩成功也永远收不到收尾事件。
+  - justgo Compact 直接用 RPC 的 context.Background() 调 provider.Stream（http.DefaultClient 无超时），网络一卡就无限等待；RPC Serve 又是串行 s.handle，期间连 abort 都读不到。
+- **改动位置**：
+  - justgo internal/agent/compact.go：Compact 拆为「发事件 + compact 主体」，任何退出路径都发 compaction_start / compaction_end（失败带 compaction failed 前缀，超时置 aborted）；新增 compactTimeout(tokens) 等于 tokens/1000 乘 10 秒，夹在 3 到 15 分钟；provider.Stream 改用带超时的 ctx；删掉残留的 var _ = time.Now。
+  - Sweet cmd/sweet/slash.go：/compact 成功响应也清除 compacting 并 drainQueued()，不再只依赖事件。
+  - Sweet cmd/sweet/compaction.go、slash.go：客户端 RPC 预算 120 秒改为 compactRPCBudget 等于 16 分钟（必须长于运行时 15 分钟上限，否则会「压缩成功但界面报失败」）。
+- **改动前基线（固定口径）**：Sweet trace（~/.local/share/sweet/logs/*-tui.jsonl）中 compaction_end 出现次数：sweet-go 会话为 0；pi 会话正常成对。卡死样本 20261224-214102-34681-tui.jsonl（runtime=sweet-go，version 0.0.63）。
+- **观察指标（固定口径）**：
+  - 主指标：sweet-go 会话中 compaction_start 与 compaction_end 数量比（应为 1:1）；「正在压缩」持续秒数的 P50/P95（trace 中 compact 请求到响应）。
+  - 次指标：压缩后队列滞留（queued 大于 0 且不发送）的事件数，目标 0；compaction failed 中超时原因占比。
+  - 护栏：压缩成功率不下降；正常大小上下文的压缩耗时不因超时逻辑上升；go test ./internal/agent、go test ./cmd/sweet 全绿（已通过）。
+- **对比方法**：发布后按 runtime 分组统计 trace 里 compaction 事件对与耗时，与本次改动前（sweet-go 事件为 0）对比；卡死复现用例为 230421 词元历史的手动 /compact。
+- **改动后结果**：待观察（尚无上线后样本）。

@@ -295,7 +295,7 @@ func (t *tui) runBuiltinSlash(name, args string) {
 		if args != "" {
 			cmd["customInstructions"] = args
 		}
-		t.callSlash("compact", cmd, 120*time.Second, "")
+		t.callSlash("compact", cmd, compactRPCBudget, "")
 	case "autocompact":
 		t.runAutoCompactSlash(args)
 	case "tools":
@@ -721,9 +721,16 @@ func (t *tui) onSlashResponse(r cmdResult) {
 				msg += fmt.Sprintf(" · 压缩前 %d 词元", data.TokensBefore)
 			}
 		}
+		// A successful response proves the compaction finished. A runtime that
+		// never emits compaction_end (sweet-go did not mirror pi's events) would
+		// otherwise leave the composer on "正在压缩" forever and never release
+		// the prompts queued behind it.
+		t.compacting = false
+		t.compactionStarted = time.Time{}
 		t.contextTokens = 0
 		t.contextKnown = false
 		t.addSlashNote(msg)
+		t.drainQueued()
 	case "copy":
 		var data struct {
 			Text *string `json:"text"`
