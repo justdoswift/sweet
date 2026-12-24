@@ -72,6 +72,11 @@ func classifyFailure(kind, msg string) string {
 		return "verification_failed"
 	case kind == "request" || kind == "turn":
 		return "provider_error"
+	case strings.HasPrefix(kind, "tool:codemode") && isCodemodeBuildError(lower):
+		// A script that never compiled is a different problem from one that ran
+		// and failed: the model could not even produce valid Go, so counting
+		// both as script_error hides which failure mode is recurring.
+		return "script_build_error"
 	case strings.Contains(lower, "script failed") || strings.Contains(lower, "script error") || strings.HasPrefix(kind, "tool:codemode"):
 		return "script_error"
 	case strings.HasPrefix(kind, "tool:"):
@@ -79,6 +84,20 @@ func classifyFailure(kind, msg string) string {
 	default:
 		return "unknown"
 	}
+}
+
+// isCodemodeBuildError reports whether a codemode failure came from the build
+// step rather than from the script running. The messages are codemode's own:
+// "Script failed to build in Xs" and the package-clause misdetection that older
+// builds report as a compiler error.
+func isCodemodeBuildError(lower string) bool {
+	if strings.Contains(lower, "script failed to build") {
+		return true
+	}
+	if strings.Contains(lower, "script failed before running") {
+		return true
+	}
+	return strings.Contains(lower, "expected '"+"package"+"'")
 }
 
 func messageFailureKind(msg traceMessage) string {
