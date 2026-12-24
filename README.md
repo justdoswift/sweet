@@ -23,7 +23,7 @@ sweet update --check  # 只检查有没有新版本
 sweet upgrade         # sweet update 的别名
 ```
 
-Sweet 使用稳定 harness：Sweet 工具层（bash 默认 300 秒超时、超时后保留后台进程、长输出保留头尾并保存完整文件、edit 返回改动行、read 图片返回路径，并接受常见参数别名）、Plan F 提示词（行动前查规则、收尾检查、控制思考 token），以及 codemode 共享语法预检、模板反引号诊断与安全修复、嵌套 bash 软超时。版本说明见 `sweet/harness/VERSIONS.md`。
+Sweet 使用稳定 harness：Sweet 工具层（bash 默认 60 秒超时、超时后保留后台进程、长输出保留头尾并保存完整文件、edit 返回改动行、read 图片返回路径，并接受常见参数别名）、Plan F 提示词（行动前查规则、收尾检查、控制思考 token），以及 codemode 共享语法预检、模板反引号诊断与安全修复、嵌套 bash 软超时。版本说明见 `sweet/harness/VERSIONS.md`。
 
 更新只替换版本目录并原子切换 `current` 符号链接；正在运行的会话继续用旧版本，重新打开后生效。
 

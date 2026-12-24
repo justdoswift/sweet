@@ -6,7 +6,7 @@
 // original line, column and source line. Prompt guidance is always included
 // and unescaped template-string backticks are safely repaired only when the
 // repaired script parses cleanly.
-// Bash's default is 300s. Give the script a 30s turnaround after an inner
+// Bash's default is 60s. Give the script a 30s turnaround after an inner
 // timeout returns a soft result, so the outer sandbox timer does not kill the
 // whole script before the nested tool can respond.
 const DEFAULT_CODEMODE_TIMEOUT_MS = 330_000;
@@ -305,7 +305,7 @@ function formatSyntaxProblem(problem: SyntaxProblem, code: string): string {
 }
 
 const CODEMODE_INNER_TIMEOUT_RESERVE_MS = 30_000;
-const CODEMODE_DEFAULT_BASH_TIMEOUT_S = 300;
+const CODEMODE_DEFAULT_BASH_TIMEOUT_S = 60;
 
 function readDeclaredTimeoutMs(code: string): number | null {
 	const nl = code.indexOf("\n");

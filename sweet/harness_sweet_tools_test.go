@@ -318,7 +318,7 @@ settled:
 		t.Fatalf("requests = %d, want at least 2", len(reqs))
 	}
 	sys := systemText(reqs[0])
-	for _, want := range []string{"sweet_plan_variant", "Plan F reasoning guidance", "sweet_progress", "Stopped after 300s"} {
+	for _, want := range []string{"sweet_plan_variant", "Plan F reasoning guidance", "sweet_progress", "Stopped after 60s"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("first request system prompt missing %q", want)
 		}

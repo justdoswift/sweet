@@ -41,7 +41,7 @@ const num = (names: string[], fallback: number) => {
 	}
 	return fallback;
 };
-const DEFAULT_TIMEOUT_S = num(["SWEET_BASH_TIMEOUT", "OPPI_BASH_TIMEOUT"], 300);
+const DEFAULT_TIMEOUT_S = num(["SWEET_BASH_TIMEOUT", "OPPI_BASH_TIMEOUT"], 60);
 const MAX_TIMEOUT_S = 24 * 3600;
 const MAX_OUTPUT_CHARS = num(["SWEET_MAX_OUTPUT_CHARS", "OPPI_MAX_OUTPUT_CHARS"], 12_000);
 const OUTPUT_DIR = process.env.SWEET_OUTPUT_DIR || process.env.OPPI_OUTPUT_DIR || "/tmp/sweet-output";
@@ -436,6 +436,8 @@ function bashTool() {
 			`bash stops a foreground command after ${DEFAULT_TIMEOUT_S}s by default; start long-running services in the background and they keep running after the call returns.`,
 			`Use tools.bash({command, background: true}) for commands that may take more than about 20s (builds, tests, releases, CI/Jenkins waits). It returns pid, log_path and status_path immediately. Do other independent work, then check each job at most once in a single short bash call (cat status_path; tail log_path); start all independent jobs first and check them together. Never wait with multi-minute sleep or polling loops (sleep 250, while kill -0, for i in $(seq ...)): do not wrap long commands in for/while sleep polling loops. Keep any explicit foreground wait under about 20s per call (sleep <= 20); if a loop is unavoidable, use an interval of at least 20s and one bounded pass rather than rapid polling.`,
 			`When iterating on edits, run only the affected tests/packages and keep caches enabled (for Go omit -count=1 while iterating); run the full suite once at the end on the final tree. Never rerun an unchanged full test or build after formatting, docs, or git-status checks.`,
+			`Scope searches: use rg in the relevant repo or directory and exclude dependency/build dirs (node_modules, target, dist, .git); never run a recursive grep across home directories or other unrelated large trees. For database/cache/service queries prefer exact keys or filters; if a broad scan is unavoidable, bound it (count limit, timeout) and never run an unbounded full scan.`,
+			`Wrap potentially slow commands with timeout or run them with background: true; keep slow commands separate from fast queries so earlier results are not blocked.`,
 		],
 		parameters: bashSchema,
 		outputSchema: bashOutputSchema,
@@ -533,12 +535,13 @@ function bashTool() {
 			} catch {}
 			output = truncateMiddle(output, MAX_OUTPUT_CHARS, fullPath).text;
 			const notes: string[] = [];
+			const commandHint = params.command.replace(/\s+/g, " ").trim().slice(0, 160);
 			if (run.aborted) notes.push("[command aborted]");
 			else if (run.timedOut)
 				notes.push(
 					budgetNote
-						? `[timed out after ${formatSeconds(timeoutS)}: the time budget capped this command; do not retry with a larger timeout. Use current evidence and write the required output or answer.]`
-						: `[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or start it detached with background: true (or nohup CMD > /tmp/NAME.log 2>&1 &) and check status/log once later.]`,
+						? `[timed out after ${formatSeconds(timeoutS)} (command: ${commandHint}): the time budget capped this command; do not retry with a larger timeout. Use current evidence and write the required output or answer.]`
+						: `[timed out after ${formatSeconds(timeoutS)} (command: ${commandHint}): the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or start it detached with background: true (or nohup CMD > /tmp/NAME.log 2>&1 &) and check status/log once later.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
 			if (budgetNote && !run.timedOut) notes.push(budgetNote);
