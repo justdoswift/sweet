@@ -448,7 +448,9 @@ func runTUI(client *sweet.Client, fusion bool) int {
 			}
 			t.quit = true
 		case <-shimmer.C:
-			if !t.shimmerActive() {
+			// The footer shimmer and the thinking spinner share this frame
+			// clock, so either one being live keeps the animation going.
+			if !t.shimmerActive() && !t.spinnerActive() {
 				continue
 			}
 		case <-pace.due():
@@ -3017,6 +3019,17 @@ func (t *tui) buildFrame() *frameOutput {
 		for _, l := range rendered {
 			lines = append(lines, clipLine(l, contentW))
 		}
+	}
+
+	// While the model is thinking nothing streams into the transcript, so a
+	// loading row sits right under the last content line to show the turn is
+	// still alive. It joins the content flow rather than a fixed screen row,
+	// so it scrolls with the transcript and never overlaps the composer.
+	if t.spinnerActive() {
+		if len(lines) > 0 {
+			lines = append(lines, contentGapLines()...)
+		}
+		lines = append(lines, t.spinnerLine(t.clockNow()))
 	}
 
 	total := len(lines)

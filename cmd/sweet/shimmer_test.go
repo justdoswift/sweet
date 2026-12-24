@@ -140,7 +140,10 @@ func TestShimmerChangesFrameWithoutChangingVisibleText(t *testing.T) {
 	if first == second {
 		t.Fatal("frame did not repaint for shimmer")
 	}
-	if stripANSI(first) != stripANSI(second) {
+	// The loading spinner under the transcript advances its glyph on this
+	// same clock, so normalise that one row and require every other visible
+	// character to stay put.
+	if stripSpinnerFrames(stripANSI(first)) != stripSpinnerFrames(stripANSI(second)) {
 		t.Fatal("shimmer changed visible text")
 	}
 	if !strings.Contains(first, "38;2;") || !strings.Contains(second, "38;2;") {
@@ -242,4 +245,13 @@ func TestInputHasNoPromptMarkerAndCursorAligns(t *testing.T) {
 	if row != view.height-1 || col != 10 {
 		t.Fatalf("cursor at end = (%d,%d), want (19,10)", row, col)
 	}
+}
+
+// stripSpinnerFrames removes the rotating loading glyph so a frame comparison
+// can focus on every other visible character.
+func stripSpinnerFrames(s string) string {
+	for _, r := range thinkingSpinnerFrames {
+		s = strings.ReplaceAll(s, string(r), " ")
+	}
+	return s
 }

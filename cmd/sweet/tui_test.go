@@ -1154,3 +1154,66 @@ func TestWhitespaceTextDoesNotSplitToolGroups(t *testing.T) {
 		t.Errorf("group summary = %+v", lines)
 	}
 }
+
+func TestThinkingShowsSpinnerUnderTranscript(t *testing.T) {
+	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	now := base
+	tui := &tui{width: 60, height: 20, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }}
+	tui.items = append(tui.items, item{kind: itemUser, text: "你好"})
+	if !tui.spinnerActive() {
+		t.Fatal("spinner should be active while thinking")
+	}
+	rows := frameSegments(tui.frame())
+	spinnerRow := 0
+	for row := 1; row <= tui.height; row++ {
+		if containsAnyRune(strings.Join(rows[row], ""), thinkingSpinnerFrames) {
+			spinnerRow = row
+			break
+		}
+	}
+	if spinnerRow == 0 {
+		t.Fatalf("no spinner frame anywhere in:\\n%s", tui.frame())
+	}
+	if !strings.Contains(rows[spinnerRow][0], "⠋") {
+		t.Fatalf("spinner row = %q, want the first frame at time zero", rows[spinnerRow][0])
+	}
+	// It sits under the transcript content and above the composer border.
+	if content := rows[spinnerRow-2]; !strings.Contains(strings.Join(content, ""), "你好") {
+		t.Errorf("content above spinner = %q, want the user line", content)
+	}
+	if border := rows[spinnerRow+2]; !strings.Contains(strings.Join(border, ""), "╭") {
+		t.Errorf("row below the gap = %q, want the composer top border", border)
+	}
+	// The frame advances with the shared clock instead of freezing.
+	first := tui.spinnerLine(now)
+	now = base.Add(shimmerFrameInterval)
+	second := tui.spinnerLine(now)
+	if first[0].Text == second[0].Text {
+		t.Fatalf("spinner did not advance: %q then %q", first[0].Text, second[0].Text)
+	}
+	// Streaming text and running tools have their own progress, so the row goes.
+	tui.streaming = true
+	if tui.spinnerActive() {
+		t.Error("spinner should hide once text streams")
+	}
+	tui.streaming = false
+	tui.items = append(tui.items, item{kind: itemToolGroup, tools: []toolCall{{running: true}}})
+	if tui.spinnerActive() {
+		t.Error("spinner should hide while a tool runs")
+	}
+	tui.items = tui.items[:1]
+	tui.busy = false
+	if tui.spinnerActive() {
+		t.Error("spinner should hide when the turn ends")
+	}
+}
+
+func containsAnyRune(s, set string) bool {
+	for _, r := range s {
+		if strings.ContainsRune(set, r) {
+			return true
+		}
+	}
+	return false
+}
+
