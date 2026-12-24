@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -193,33 +194,77 @@ func piRuntimeFor(pi string) string {
 	return piRuntimeOriginal
 }
 
-// resolvePi picks the pi to run: SWEET_PI when set, the pi that sits beside
-// the real sweet executable (including through the ~/.local/bin symlink),
-// and the pi on PATH otherwise.
-// piRuntimeVersionEnv picks the Pi binary beside Sweet: "pi-rust" selects
-// bin/pi-rust; empty or "pi" selects bin/pi, as before.
+// resolvePi picks the runtime to run: SWEET_PI when set, then a binary that
+// sits beside the real sweet executable (including through the ~/.local/bin
+// symlink), then the name on PATH.
+//
+// SWEET_PI_VERSION names which one to look for: "pi-rust" selects bin/pi-rust,
+// "sweet-go" and "justgo" select bin/sweet-go, and anything else selects
+// bin/pi. Without it, a bundled bin/sweet-go wins, because a directory that
+// ships both is an install whose default runtime is the Go harness; the pi
+// launchers (sweet-pi, sweet-pi-rust) name their runtime through this
+// variable so each keeps its own agent.
 const piRuntimeVersionEnv = "SWEET_PI_VERSION"
 
 func resolvePi() string {
 	if v := os.Getenv("SWEET_PI"); v != "" {
 		return v
 	}
-	name := "pi"
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(piRuntimeVersionEnv))) {
-	case "pi-rust":
-		name = "pi-rust"
-	case "justgo":
-		name = "justgo"
-	}
+	dir := ""
 	if exe, err := os.Executable(); err == nil {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		if p := piBesideName(filepath.Dir(exe), name); p != "" {
+		dir = filepath.Dir(exe)
+	}
+	return resolvePiIn(dir, strings.TrimSpace(os.Getenv(piRuntimeVersionEnv)))
+}
+
+// resolvePiIn is resolvePi against a given launcher directory, so the three
+// launchers can be tested without starting a session: each ships a different
+// set of runtimes and that set is what decides its agent.
+func resolvePiIn(dir, selection string) string {
+	names, fallback := piRuntimeNames(selection)
+	for _, name := range names {
+		if p := piBesideName(dir, name); p != "" {
 			return p
 		}
 	}
-	return name
+	// Nothing selected and no bundled runtime: prefer a sweet-go installed on
+	// PATH, so the plain launcher runs the Go harness while an install that
+	// only ships pi keeps working.
+	if selection == "" {
+		if p, err := exec.LookPath(piRuntimeSweetGo); err == nil {
+			return p
+		}
+	}
+	return fallback
+}
+
+// piRuntimeNames lists the binaries to look for beside Sweet in priority
+// order, plus the name to fall back to on PATH.
+//
+// With nothing selected, a launcher directory decides by what it ships: a
+// bundled sweet-go wins, then pi, then pi-rust. That is what separates the
+// three launchers — sweet ships sweet-go, sweet-pi ships pi (and pi-rust),
+// sweet-pi-rust ships only pi-rust — without any of them passing an
+// environment variable. An explicit selection resolves to exactly the runtime
+// it names, so a miss never silently runs a different agent.
+func piRuntimeNames(selection string) ([]string, string) {
+	lower := strings.ToLower(selection)
+	switch lower {
+	case "":
+		return []string{piRuntimeSweetGo, piRuntimeOriginal, piRuntimeRust}, piRuntimeOriginal
+	case piRuntimeRust:
+		return []string{piRuntimeRust}, piRuntimeRust
+	case piRuntimeSweetGo, "justgo":
+		return []string{piRuntimeSweetGo}, piRuntimeSweetGo
+	case piRuntimeFx:
+		return []string{piRuntimeFx}, piRuntimeFx
+	case piRuntimeOriginal:
+		return []string{piRuntimeOriginal}, piRuntimeOriginal
+	}
+	return []string{lower}, lower
 }
 
 // piBeside is an executable pi in dir, or "".

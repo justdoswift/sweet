@@ -397,3 +397,28 @@
   - 护栏：压缩成功率不下降；正常大小上下文的压缩耗时不因超时逻辑上升；go test ./internal/agent、go test ./cmd/sweet 全绿（已通过）。
 - **对比方法**：发布后按 runtime 分组统计 trace 里 compaction 事件对与耗时，与本次改动前（sweet-go 事件为 0）对比；卡死复现用例为 230421 词元历史的手动 /compact。
 - **改动后结果**：待观察（尚无上线后样本）。
+
+### OBS-019 · checklist 经 codemode 的嵌套调用到达终端 UI，三个启动器分流运行时
+
+- **状态**：待观察（代码已改、justgo 与 Sweet 全量测试通过，尚未随构建发布）
+- **登记日期**：2026-12-24
+- **现象（两端代码核对，非推断）**：Sweet tui.go:2237 只在 toolName == "checklist" 时刷新徽标，history.go:134 只从 toolResult 的 nestedCalls 回放；但 justgo 从不发 parentToolCallId 事件，types.Message 没有 nestedCalls 字段（全仓库 grep 为 0）。而 sweet-go 默认让模型在 codemode 里调 tools.Checklist，上报的 toolName 是 codemode，于是清单永远到不了 TUI。实测确认工具本身正常：tools.Checklist 返回 Details map[todos:[...]]。
+- **改动位置（justgo，均未提交）**：
+  - internal/tools/tools.go：Env 增加 Nested func(ctx, name, args) (Result, bool)。
+  - internal/agent/nested.go（新增）：nestedRunner 发 tool_execution_start/update/end 并带 parentToolCallId，id 为 <parent>/<n>；记录 nestedCallRecord（id/name/status/arguments/durationMs/error），按 pi 的上限裁剪（256 次、单次 8KB、总计 32KB、错误 500 字符）；无嵌套调用时 snapshot() 返回 nil，普通结果不增加字段。
+  - internal/agent/agent.go：每个顶层工具建一个 runner，env.Nested 注入；result 上挂 nestedCalls。
+  - internal/types/types.go：Message 增加 NestedCalls（nestedCalls,omitempty）。
+  - internal/harness/tools_codemode.go：codemodeCaller.CallTool 优先走 env.Nested，未运行则回退直调。
+  - internal/agent/nested_test.go（新增）：2 条断言（事件带 parentToolCallId + 记录完整；无调用不产生字段）。
+- **改动位置（Sweet，均未提交）**：
+  - cmd/sweet/main.go：resolvePi 拆出 resolvePiIn(dir, selection)；新增 piRuntimeNames，默认按启动器目录实际随带的运行时决定（sweet-go > pi > pi-rust），显式 SWEET_PI_VERSION 只解析到它指定的那一个，缺失时不静默换运行时；无选择且目录里没有时优先 PATH 上的 sweet-go。
+  - cmd/sweet/runtime_names_test.go、runtime_resolve_test.go（新增）：5 条断言，含四个启动器目录的真实分流与显式选择不漂移。
+- **改动前基线（固定口径）**：
+  - codemode 里 checklist 调用在 TUI 的可见次数：0（toolName 恒为 codemode，且无 parentToolCallId）。
+  - ~/.local/share/sweet/logs/codemode.jsonl：tool_calls 中位 2 次/脚本，说明脚本内调工具是常态，清单在主路径上。
+- **观察指标**：
+  - 主指标：含 checklist 调用的 codemode 会话中，徽标出现率（trace 里 tool_execution_end 且 toolName=checklist 且带 parentToolCallId 的条数）；恢复会话后徽标还原率。
+  - 次指标：nestedCalls 出现在 toolResult 的比例；nestedRunner 裁剪触发次数（complete=false）。
+  - 护栏：普通工具结果无 nestedCalls 字段（TestNestedRunnerSnapshotIsNilWithoutCalls）；codemode 编译/运行耗时与 token 不上升；Sweet go test ./cmd/sweet ./sweet 与 justgo go test ./... 全绿。
+- **入口验证（本机实测）**：sweet-go → versions/sweet-go/bin/sweet-go；sweet-pi → versions/sweet-pi/bin/pi；sweet-pi-rust → versions/sweet-pi-rust/bin/pi-rust。
+- **对比方法**：发布后按 runtime 分组，统计上述主/次指标，与改动前（可见次数 0）对比。
