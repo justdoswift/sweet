@@ -3292,8 +3292,8 @@ func (t *tui) buildFrame() *frameOutput {
 		}
 	}
 
-	if t.streaming {
-		lines = append(lines, t.streamingLoadingLine())
+	if t.turnLoadingActive() {
+		lines = append(lines, t.turnLoadingLine())
 	}
 	total := len(lines)
 	// scroll counts lines from the bottom. While the user is scrolled up,
@@ -3487,20 +3487,24 @@ func (t *tui) buildFrame() *frameOutput {
 	return &frameOutput{width: w, height: h, screen: screen, cursorRow: cursorRow, cursorCol: cursorCol}
 }
 
-var streamingLoadingFrames = []rune("⣾⣽⣻⢿⡿⣟⣯⣷")
+var turnLoadingFrames = []rune("·•✶•")
 
-// streamingLoadingLine is the left-aligned spinner shown as the newest line
-// below streaming assistant content.
-func (t *tui) streamingLoadingLine() sweet.Line {
-	if !t.streaming {
+func (t *tui) turnLoadingActive() bool {
+	return t.busy && !t.thinkStarted.IsZero()
+}
+
+// turnLoadingLine is the left-aligned spinner shown below the newest content
+// for the whole turn, from the moment its timer starts until it settles.
+func (t *tui) turnLoadingLine() sweet.Line {
+	if !t.turnLoadingActive() {
 		return nil
 	}
-	frames := streamingLoadingFrames
+	frames := turnLoadingFrames
 	i := int(t.clockNow().UnixMilli()/80) % len(frames)
 	if i < 0 {
 		i += len(frames)
 	}
-	return sweet.Line{{Text: string(frames[i]), Style: "36"}}
+	return t.shimmerSpans(string(frames[i]), t.clockNow())
 }
 
 // clipLine keeps a rendered row inside the terminal width. A row that wraps

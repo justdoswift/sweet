@@ -132,7 +132,7 @@ func TestShimmerChangesFrameWithoutChangingVisibleText(t *testing.T) {
 	now := base
 	view := &tui{
 		width: 80, height: 20, model: "m", busy: true,
-		thinkStarted: base, now: func() time.Time { return now },
+		now: func() time.Time { return now },
 	}
 	first := view.frame()
 	now = base.Add(400 * time.Millisecond)
