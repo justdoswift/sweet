@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.0.62
+- 新增 /resume：在 Sweet 终端里选择和恢复当前文件夹的历史会话。
+
 ## 0.0.61
 - 移除 fusion 和 open-artifacts 扩展，并去掉 --fusion 启动参数。
 - 推理引导提示词改为通用名称，不再显示 Plan F。
