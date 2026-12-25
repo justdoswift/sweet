@@ -93,6 +93,8 @@ func sweetAgentNameForPi(pi string) string {
 		return "sweet-pig"
 	case base == "sweet-go" || strings.Contains(slash, "/sweet-go/"):
 		return "sweet-go"
+	case base == "sweet-bolt" || strings.Contains(slash, "/sweet-bolt/") || base == "pi-bolt":
+		return "sweet-bolt"
 	}
 	return "sweet"
 }

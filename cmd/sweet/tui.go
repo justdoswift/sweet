@@ -541,6 +541,23 @@ func (t *tui) loadState() {
 			t.sessionID, t.sessionFile = state.SessionID, state.SessionFile
 		}
 	}
+	// Pi's get_messages only returns the post-compaction context. Read the
+	// session file for the whole active branch so a reopened session can be
+	// scrolled back through the turns compaction folded away.
+	leafID := ""
+	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_tree"}); err == nil && resp.Success {
+		var tree struct {
+			LeafID *string `json:"leafId"`
+		}
+		if json.Unmarshal(resp.Data, &tree) == nil && tree.LeafID != nil {
+			leafID = *tree.LeafID
+		}
+	}
+	if history := sessionFileHistory(t.sessionFile, leafID); len(history) > 0 {
+		t.restoreHistory(history)
+		t.loadSlashCommands()
+		return
+	}
 	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_messages"}); err == nil && resp.Success {
 		var data struct {
 			Messages []json.RawMessage `json:"messages"`

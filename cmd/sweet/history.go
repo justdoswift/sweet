@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"os"
 	"strings"
 
 	"github.com/justdoswift/sweet/sweet"
@@ -74,6 +77,11 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 			continue
 		}
 		switch m.Role {
+		case "note":
+			text, _, _ := parse(m.Content)
+			if text = strings.TrimSpace(text); text != "" {
+				t.items = append(t.items, item{kind: itemNote, text: text})
+			}
 		case "user":
 			text, images, _ := parse(m.Content)
 			label := strings.TrimSpace(text)
@@ -163,4 +171,79 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 	if done, total := checklistCounts(t.checklist); total > 0 && done == total {
 		t.applyChecklist(nil)
 	}
+}
+
+// sessionFileHistory reads a Pi session JSONL file and returns every message
+// on the active branch, in order, including the turns a compaction folded out
+// of the model context. get_messages only reports the post-compaction context,
+// so scrolling up in a reopened session could not reach earlier chat; the file
+// still has them all.
+func sessionFileHistory(path, leafID string) []json.RawMessage {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	type entry struct {
+		Type     string          `json:"type"`
+		ID       string          `json:"id"`
+		ParentID string          `json:"parentId"`
+		Message  json.RawMessage `json:"message"`
+	}
+	var entries []entry
+	byID := map[string]int{}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var e entry
+		if json.Unmarshal(line, &e) != nil || e.Type == "" || e.Type == "session" {
+			continue
+		}
+		byID[e.ID] = len(entries)
+		entries = append(entries, e)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	// Walk from the active leaf back to the root. The leaf comes from Pi's
+	// get_tree; the last line of the file can belong to another branch. Keep
+	// only the chain so branches off it are not shown.
+	idx := len(entries) - 1
+	if leafID != "" {
+		if i, ok := byID[leafID]; ok {
+			idx = i
+		}
+	}
+	var chain []entry
+	seen := map[int]bool{}
+	for idx >= 0 && idx < len(entries) && !seen[idx] {
+		seen[idx] = true
+		e := entries[idx]
+		chain = append(chain, e)
+		if e.ParentID == "" {
+			break
+		}
+		next, ok := byID[e.ParentID]
+		if !ok {
+			break
+		}
+		idx = next
+	}
+	var out []json.RawMessage
+	for i := len(chain) - 1; i >= 0; i-- {
+		e := chain[i]
+		switch e.Type {
+		case "message":
+			if len(e.Message) > 0 {
+				out = append(out, e.Message)
+			}
+		case "compaction":
+			out = append(out, json.RawMessage(`{"role":"note","content":"上下文已压缩，之前的记录仍可查看"}`))
+		}
+	}
+	return out
 }

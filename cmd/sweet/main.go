@@ -131,7 +131,22 @@ func printResumeHint(client *sweet.Client) {
 	if arg == "" {
 		return
 	}
-	fmt.Printf("\nTo resume this session:\nsweet --session %s\n", shellArg(arg))
+	fmt.Printf("\nTo resume this session:\n%s --session %s\n", resumeLauncher(), shellArg(arg))
+}
+
+// resumeLauncher is the command that reopens this session on the runtime it
+// is actually running on, so a copied hint keeps sweet-pig/sweet-go/sweet-bolt
+// sessions on their own launcher.
+func resumeLauncher() string {
+	switch sweetAgentName() {
+	case "sweet-pig":
+		return "sweet-pig"
+	case "sweet-go":
+		return "sweet-go"
+	case "sweet-bolt":
+		return "sweet-bolt"
+	}
+	return "sweet"
 }
 
 func shellArg(s string) string {
