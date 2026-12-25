@@ -155,3 +155,27 @@
   - 护栏：正常异常（quota/billing、content_filter、context overflow、user_aborted、普通 4xx/工具错误）不得被误判重试；自动重试次数不超过 Pi `retry.maxRetries`；最终失败时错误信息仍可见；请求数/token/成本不因误判显著增加。
 - **对比方法**：只读扫描 `~/.local/share/sweet/logs/summary.jsonl` 及对应 trace / Pi session，统计该类 provider_error 次数与 `auto_retry_end` 恢复率，按同模型同口径比较改动前后；未见足够上线后样本前保持待观察。
 - **改动后结果**：待观察（待发布并采集上线后样本后回填）。
+
+
+### OBS-008 · PiG Go harness 替代 Pi TS harness（实验分支）
+
+- **状态**：待观察（实验在 Sweet worktree 分支 pig-harness；未合并、未发布，现有 Sweet/pi 路径未改）
+- **登记日期**：2026-12-25
+- **改动位置**：
+  - Sweet worktree \`~/worktrees/Sweet-pig-harness\` 分支 \`pig-harness\`：
+    - \`sweet/harness/sweet-harness/\`：把原 14 个 TS harness 扩展改为一个 PiG Go 扩展（\`sweet_tools.go\` 覆盖 bash/read/edit/write、\`codemode.go\` + \`codemode_check.go\` esbuild 预检/反引号修复/运行时包装、\`session_tree.go\`、\`tools.go\` ego_browser/checklist/workspace_snapshot、\`deepseek.go\`、\`events.go\` 提示/进度/预算/流重试、\`identity.go\`、\`subagents.go\` 提示）。
+    - \`sweet/harness/pig-agents/\`：4 个 sweet-* 角色的 agent markdown（适配 Go 版 \`@pi-in-go/pigpen-subagents\`，该移植为 partial：单代理 + /run-chain，无 parallel/workflow/async）。
+  - Gexi worktree \`frozen-touch-2\`：\`resources.go\`/\`resources_ui.go\`（资源占用面板新增“内核”列，识别 pi/pig）、\`pi_rpc.go\`（GEXI_SWEET_RUNTIME=pig opt-in + 默认隔离目录/agent/session 目录）、\`sweet_app.go\`（pig 会话目录）、locale 与测试。
+  - 隔离运行目录：\`~/.local/share/sweet-pig/\`（pig 0.9.5、两个 Go 扩展、4 个 agent、\`pig-sweet\`/\`sweet-pig\` 包装器；独立 \`PIG_HOME\`/agent 目录，不读写 \`~/.pi\`）。
+- **改动前基线（固定口径：隔离 HOME、无模型会话、空闲启动后整棵进程树物理 RSS；2026-12-25，本机 macOS arm64）**：
+  - A 当前 Sweet（Go TUI + pi 1.11.0 + 14/17 个 TS harness 扩展）：Sweet 约 23 MB + pi 约 217–219 MB + cua-driver 约 15 MB = 约 255 MB（多次采样 255 MB）。
+  - TUI RPC 兼容：Sweet \`--pi pig --no-harness\` 可进入界面；pig \`get_state\` 成功。
+- **改动后结果（同口径，单次/少量采样）**：
+  - B 新链路（Sweet + pig 0.9.5 + Go sweet-harness + Go pi-subagents）：Sweet 约 23 MB + pig 约 38 MB + Go 扩展子进程约 21 MB = 约 82 MB；相对 A 约 -68%。
+  - 注意：pig 首次新 \`PIG_HOME\` 需冷编译 Go 扩展/esbuild 依赖（本机约 90s）；预热后再次启动 RPC 正常（约 0.1s 返回响应，45 MB 空会话）。
+  - 功能护栏：\`pig install . --validate-only\` 通过（tools: bash/checklist/edit/ego_browser/read/workspace_snapshot/write；commands: harness/sweet-tree-navigate；handlers: before_agent_start/before_provider_headers/before_provider_request/message_end/tool_call）；Gexi \`go test\` 相关测试通过（资源内核列、离屏渲染、pig 启动参数、agent 目录）；现有 Sweet/pi 未重启、未改动。
+- **观察指标（固定口径）**：
+  - 主指标：同任务/同模型 A/B 的整棵进程树峰值 RSS、启动到首个 prompt 时间、模型请求耗时、任务成功率/重试次数。
+  - 护栏：工具行为等价性（bash 后台/超时/截断/edit hint/codemode 预检/DeepSeek 清洗/流重试）、TUI/App RPC 事件完整性、现有 pi 路径零回归、隔离目录不写 \`~/.pi\`。
+- **对比方法**：用同一组任务在隔离 HOME/PIG_HOME 下分别跑 A（现有 Sweet）与 B（pig Go harness），记录 RSS/耗时/trace 与工具结果；样本不足前保持“待观察”。
+- **改动后结果**：待观察（仅本地空闲内存 A/B 与注册/单测验证；未做真实模型任务 A/B，未发布）。
