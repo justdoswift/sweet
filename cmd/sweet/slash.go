@@ -32,6 +32,7 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "tree", Description: "浏览会话树，切换分支或回到旧消息", Builtin: true},
 	{Name: "fork", Description: "从历史用户消息创建新分支", Builtin: true},
 	{Name: "autocompact", Description: "上下文达到阈值时自动压缩", ArgHint: "[percent|off]", Builtin: true},
+	{Name: "resume", Description: "恢复历史会话", ArgHint: "[名称或 ID]", Builtin: true},
 	{Name: "tools", Description: "显示或隐藏工具调用摘要", ArgHint: "[on|off]", Builtin: true},
 	{Name: "stats", Description: "切换会话统计面板", Builtin: true},
 	{Name: "copy", Description: "复制最后一条回复", Builtin: true},
@@ -280,6 +281,8 @@ func (t *tui) runBuiltinSlash(name, args string) {
 			return
 		}
 		t.callSlash("tree-data", map[string]any{"type": "get_tree"}, 5*time.Second, "")
+	case "resume":
+		t.runResumeSlash(args)
 	case "fork":
 		if t.busy || t.compacting {
 			t.addSlashNote("请等待当前回合结束后再创建分支")
@@ -666,6 +669,23 @@ func (t *tui) onSlashResponse(r cmdResult) {
 		t.resetSessionView()
 		t.loadState()
 		t.addSlashNote("已开始新会话")
+	case "resume":
+		var data struct {
+			Cancelled bool `json:"cancelled"`
+		}
+		_ = json.Unmarshal(r.resp.Data, &data)
+		if data.Cancelled {
+			t.addSlashNote("已取消恢复会话")
+			return
+		}
+		note := "已恢复会话"
+		if r.payload != "" {
+			note += "：" + r.payload
+		}
+		if t.trace != nil {
+			t.trace.note("session_resumed", map[string]any{"session": r.payload})
+		}
+		t.sessionReload("", note)
 	case "tree-data":
 		if choices := parseSessionTreeChoices(r.resp.Data); len(choices) > 0 {
 			t.openSessionPicker(sessionPickerTree, choices)

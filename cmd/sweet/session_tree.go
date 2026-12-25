@@ -19,6 +19,7 @@ type sessionPickerMode int
 const (
 	sessionPickerTree sessionPickerMode = iota
 	sessionPickerFork
+	sessionPickerResume
 )
 
 type sessionChoice struct {
@@ -29,6 +30,7 @@ type sessionChoice struct {
 	user    bool   // a message the user sent, shown in the default /tree view
 	active  bool   // on the path from the root to the current leaf
 	current bool   // the current leaf itself
+	search  string // /resume match text: name, first message, id and path
 }
 
 type sessionPicker struct {
@@ -485,6 +487,8 @@ func (t *tui) chooseSessionPicker() {
 		return
 	}
 	switch mode {
+	case sessionPickerResume:
+		t.switchResumeChoice(choice)
 	case sessionPickerFork:
 		t.callSlash("fork", map[string]any{"type": "fork", "entryId": choice.id}, 30*time.Second, "")
 	case sessionPickerTree:
@@ -552,6 +556,9 @@ func (t *tui) sessionPickerLines(w, maxH int) []sweet.Line {
 	} else if p.mode == sessionPickerFork {
 		title = "从历史消息创建分支"
 		hint = "↑↓ 选择 · Enter 创建分支 · Esc 关闭"
+	} else if p.mode == sessionPickerResume {
+		title = "恢复历史会话"
+		hint = "↑↓ 选择 · Enter 恢复 · Esc 关闭"
 	}
 	addHeader(title, fmt.Sprintf("%d/%d", p.cursor+1, len(p.items)))
 	out = append(out, border("├", "┤"))
