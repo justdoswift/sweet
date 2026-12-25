@@ -3292,6 +3292,9 @@ func (t *tui) buildFrame() *frameOutput {
 		}
 	}
 
+	if t.streaming {
+		lines = append(lines, t.streamingLoadingLine())
+	}
 	total := len(lines)
 	// scroll counts lines from the bottom. While the user is scrolled up,
 	// new output growing the transcript must not pull the viewport down:
@@ -3482,6 +3485,22 @@ func (t *tui) buildFrame() *frameOutput {
 		cursorCol = w
 	}
 	return &frameOutput{width: w, height: h, screen: screen, cursorRow: cursorRow, cursorCol: cursorCol}
+}
+
+var streamingLoadingFrames = []rune("⣾⣽⣻⢿⡿⣟⣯⣷")
+
+// streamingLoadingLine is the left-aligned spinner shown as the newest line
+// below streaming assistant content.
+func (t *tui) streamingLoadingLine() sweet.Line {
+	if !t.streaming {
+		return nil
+	}
+	frames := streamingLoadingFrames
+	i := int(t.clockNow().UnixMilli()/80) % len(frames)
+	if i < 0 {
+		i += len(frames)
+	}
+	return sweet.Line{{Text: string(frames[i]), Style: "36"}}
 }
 
 // clipLine keeps a rendered row inside the terminal width. A row that wraps

@@ -40,7 +40,7 @@ func shimmerLabel(status string) string {
 // Every non-empty label at that position shimmers, including overrides such
 // as 正在中止 or 已复制, so no status is left static beside the others.
 func (t *tui) shimmerActive() bool {
-	return shimmerLabel(t.status()) != ""
+	return shimmerLabel(t.status()) != "" || t.streaming
 }
 
 func shimmerPhase(at time.Time) float64 {
