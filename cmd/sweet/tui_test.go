@@ -212,12 +212,12 @@ func TestStatusShowsStreamingWhileAnswerStreams(t *testing.T) {
 	tui := &tui{width: 80, streamIdx: -1, thinkIdx: -1, busy: true, thinkStarted: base, now: func() time.Time { return now }, toolStarts: map[string]time.Time{}}
 	now = base.Add(3 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "Hello"}})
-	if got := tui.status(); got != "生成中 · 3秒" {
-		t.Fatalf("status while streaming = %q, want 生成中 · 3s", got)
+	if got := tui.status(); got != "正在回答 · 3秒" {
+		t.Fatalf("status while streaming = %q, want 正在回答 · 3s", got)
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "thinking_delta", Delta: "hm"}})
-	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 4秒") {
+	if got := tui.status(); !strings.HasPrefix(got, "正在思考 · 4秒") {
 		t.Errorf("status while thinking = %q", got)
 	}
 	now = base.Add(5 * time.Second)
@@ -227,7 +227,7 @@ func TestStatusShowsStreamingWhileAnswerStreams(t *testing.T) {
 	}
 	now = base.Add(6 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 6秒") {
+	if got := tui.status(); !strings.HasPrefix(got, "正在思考下一步 · 6秒") {
 		t.Errorf("status after tool = %q", got)
 	}
 }
@@ -716,7 +716,7 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if tui.thinkingTokens <= 0 {
 		t.Fatalf("live thinking token estimate = %d", tui.thinkingTokens)
 	}
-	if got := tui.status(); !strings.HasPrefix(got, "思考中 · 0秒 · ") || !strings.HasSuffix(got, " 词元") {
+	if got := tui.status(); !strings.HasPrefix(got, "正在思考 · 0秒 · ") || !strings.HasSuffix(got, " 词元") {
 		t.Fatalf("input status while thinking = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "答案"}})
@@ -735,8 +735,8 @@ func TestThinkingShowsOnlyInInputBoxStatus(t *testing.T) {
 	if got := tui.items[0].text; got != "最终答案" {
 		t.Errorf("answer text = %q", got)
 	}
-	if got := tui.status(); got != "思考中 · 0秒 · 1,234 词元" {
-		t.Errorf("input status = %q, want 思考中 · 0s · 1,234 词元", got)
+	if got := tui.status(); got != "正在回答 · 0秒 · 1,234 词元" {
+		t.Errorf("input status = %q, want 正在回答 · 0s · 1,234 词元", got)
 	}
 	if tui.streamIdx != -1 || tui.thinkIdx != -1 {
 		t.Errorf("stream indices not reset: %d %d", tui.streamIdx, tui.thinkIdx)
@@ -747,20 +747,20 @@ func TestThinkingStatusShowsElapsedTime(t *testing.T) {
 	base := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
 	now := base
 	tui := &tui{width: 80, busy: true, thinkStarted: base, now: func() time.Time { return now }}
-	if got := tui.status(); got != "思考中 · 0秒" {
+	if got := tui.status(); got != "正在思考 · 0秒" {
 		t.Fatalf("status at start = %q", got)
 	}
 	tui.height = 20
 	topBorder := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
-	if !strings.Contains(topBorder, "思考中 · 0秒") {
-		t.Errorf("composer top border = %q, want 思考中 timer", topBorder)
+	if !strings.Contains(topBorder, "正在思考 · 0秒") {
+		t.Errorf("composer top border = %q, want 正在思考 timer", topBorder)
 	}
 	now = base.Add(3 * time.Second)
-	if got := tui.status(); got != "思考中 · 3秒" {
+	if got := tui.status(); got != "正在思考 · 3秒" {
 		t.Errorf("status after 3s = %q", got)
 	}
 	now = base.Add(65 * time.Second)
-	if got := tui.status(); got != "思考中 · 1分05秒" {
+	if got := tui.status(); got != "正在思考 · 1分05秒" {
 		t.Errorf("status after 65s = %q", got)
 	}
 }
@@ -775,11 +775,11 @@ func TestResponseTimerRunsThroughTools(t *testing.T) {
 	}
 	now = base.Add(4 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "t1"})
-	if got := tui.status(); got != "思考中 · 4秒" {
+	if got := tui.status(); got != "正在思考下一步 · 4秒" {
 		t.Errorf("status after tool = %q, want total response timer to continue", got)
 	}
 	now = base.Add(6 * time.Second)
-	if got := tui.status(); got != "思考中 · 6秒" {
+	if got := tui.status(); got != "正在思考下一步 · 6秒" {
 		t.Errorf("status 6s after start = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "agent_settled"})
@@ -798,7 +798,7 @@ func TestTUIStatusNamesToolAndSetupTime(t *testing.T) {
 	}
 	now = base.Add(2 * time.Second)
 	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolName: "bash", ToolCallID: "c1"})
-	if got := tui.status(); got != "思考中 · 2秒" {
+	if got := tui.status(); got != "正在思考下一步 · 2秒" {
 		t.Errorf("status after bash = %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolName: "codemode", ToolCallID: "c2", Args: []byte(`{"code":"..."}`)})
@@ -880,7 +880,7 @@ func TestThinkingTokenEstimateGrowsSmoothly(t *testing.T) {
 		t.Fatalf("thinking tokens after thinking_end = %d, want %d", tui.thinkingTokens, reasoning)
 	}
 	tui.onEvent(sweet.Record{Type: "message_update", AssistantMessageEvent: &sweet.AssistantEvent{Type: "text_delta", Delta: "answer"}})
-	if got := tui.status(); !strings.HasPrefix(got, "生成中 · ") || !strings.Contains(got, "55 词元") {
+	if got := tui.status(); !strings.HasPrefix(got, "正在回答 · ") || !strings.Contains(got, "55 词元") {
 		t.Errorf("streaming status lost thinking tokens: %q", got)
 	}
 	tui.onEvent(sweet.Record{Type: "message_end", Message: []byte(`{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"answer"}],"usage":{"reasoning":55}}`)})

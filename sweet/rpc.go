@@ -21,7 +21,7 @@ import (
 // Version is sweet's own version, independent of both Gexi and the Pi it
 // runs on. Sweet releases bump this and update themselves from the sweet
 // repository's release feed.
-const Version = "0.0.62"
+const Version = "0.0.63"
 
 // Config describes how to start the Pi process behind a Client.
 type Config struct {
@@ -43,6 +43,8 @@ type AssistantEvent struct {
 	Content      string `json:"content,omitempty"`
 	ToolName     string `json:"toolName,omitempty"`
 	Reason       string `json:"reason,omitempty"`
+	Attempt      int    `json:"attempt,omitempty"`
+	DelayMs      int64  `json:"delayMs,omitempty"`
 }
 
 // Usage is the token accounting for one assistant response.
@@ -86,6 +88,9 @@ type Record struct {
 	Raw json.RawMessage `json:"-"`
 	// agent_settled
 	Aborted bool `json:"aborted,omitempty"`
+	// auto_retry_start
+	Attempt int   `json:"attempt,omitempty"`
+	DelayMs int64 `json:"delayMs,omitempty"`
 
 	// extension_ui_request
 	Method     string   `json:"method,omitempty"`

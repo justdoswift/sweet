@@ -195,6 +195,21 @@ type nestedToolStart struct {
 	setup   bool
 }
 
+// tuiPhase is the current stage of a turn, so the footer can say what is
+// actually happening instead of calling every non-tool moment "thinking".
+type tuiPhase uint8
+
+const (
+	phaseNone tuiPhase = iota
+	phaseSending
+	phaseWaiting
+	phaseThinking
+	phaseAnswering
+	phaseCallingTool
+	phaseNextStep
+	phaseRetrying
+)
+
 type tui struct {
 	client *sweet.Client
 
@@ -214,6 +229,9 @@ type tui struct {
 	streaming      bool
 	thinkStarted   time.Time // when the current response (user prompt) began; runs through tools until settled
 	now            func() time.Time
+	phase          tuiPhase
+	callingTool    string
+	retryAttempt   int
 
 	compacting          bool
 	compactionStarted   time.Time
@@ -1859,6 +1877,9 @@ func (t *tui) beginTurn(text string) {
 	now := t.clockNow()
 	t.busy = true
 	t.streaming = false
+	t.phase = phaseSending
+	t.callingTool = ""
+	t.retryAttempt = 0
 	t.thinkStarted = now
 	t.thinkText = ""
 	t.thinkingTokens = 0
@@ -1926,6 +1947,9 @@ func (t *tui) onResponse(r cmdResult) {
 		if r.kind != "steer" {
 			t.busy = false
 			t.streaming = false
+			t.phase = phaseNone
+			t.callingTool = ""
+			t.retryAttempt = 0
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.resetReplyTiming()
@@ -1941,6 +1965,9 @@ func (t *tui) onResponse(r cmdResult) {
 		if r.kind != "steer" {
 			t.busy = false
 			t.streaming = false
+			t.phase = phaseNone
+			t.callingTool = ""
+			t.retryAttempt = 0
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.resetReplyTiming()
@@ -1972,14 +1999,21 @@ func (t *tui) onResponse(r cmdResult) {
 		// state in line so it is not treated as an extension of the old turn.
 		if r.kind == "steer" && disposition == "started" {
 			t.beginTurn(r.text)
+			t.phase = phaseWaiting
 		}
 		if r.kind == "prompt" && disposition == "handled" {
 			t.busy = false
 			t.streaming = false
+			t.phase = phaseNone
+			t.callingTool = ""
+			t.retryAttempt = 0
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.resetReplyTiming()
 			t.drainQueued()
+		}
+		if t.busy && t.phase == phaseSending {
+			t.phase = phaseWaiting
 		}
 	}
 }
@@ -1999,6 +2033,21 @@ func (t *tui) onEvent(ev sweet.Record) {
 	switch ev.Type {
 	case "agent_start":
 		t.busy = true
+		if t.phase == phaseSending || t.phase == phaseNone {
+			t.phase = phaseWaiting
+		}
+	case "auto_retry_start":
+		if t.busy {
+			t.phase = phaseRetrying
+			t.retryAttempt = ev.Attempt
+			if t.retryAttempt <= 0 {
+				t.retryAttempt = 1
+			}
+		}
+	case "auto_retry_end":
+		if t.busy && t.phase == phaseRetrying {
+			t.phase = phaseWaiting
+		}
 	case "compaction_start":
 		t.startCompaction()
 	case "compaction_end":
@@ -2013,6 +2062,9 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.thinkingTokens = 0
 			t.thinkCJK, t.thinkOther = 0, 0
 			t.streaming = false
+			t.phase = phaseWaiting
+			t.callingTool = ""
+			t.retryAttempt = 0
 			if t.busy && t.requestStarted.IsZero() {
 				t.requestStarted = t.clockNow()
 			}
@@ -2048,9 +2100,15 @@ func (t *tui) onEvent(ev sweet.Record) {
 				t.thinkingTokens = 0
 				t.thinkCJK, t.thinkOther = 0, 0
 				t.streaming = false
+				t.phase = phaseThinking
+				t.callingTool = ""
+				t.retryAttempt = 0
 			case "thinking_delta":
 				if a.Delta != "" {
 					t.streaming = false
+					t.phase = phaseThinking
+					t.callingTool = ""
+					t.retryAttempt = 0
 					t.appendThinking(a.Delta)
 				}
 			case "thinking_end":
@@ -2061,7 +2119,27 @@ func (t *tui) onEvent(ev sweet.Record) {
 			case "text_delta":
 				if a.Delta != "" {
 					t.streaming = true
+					t.phase = phaseAnswering
+					t.callingTool = ""
+					t.retryAttempt = 0
 					t.appendDelta(a.Delta)
+				}
+			case "toolcall_start":
+				t.phase = phaseCallingTool
+				t.callingTool = a.ToolName
+				t.retryAttempt = 0
+			case "toolcall_delta":
+				t.phase = phaseCallingTool
+				if a.ToolName != "" {
+					t.callingTool = a.ToolName
+				}
+				t.retryAttempt = 0
+			case "retry":
+				t.phase = phaseRetrying
+				t.callingTool = ""
+				t.retryAttempt = a.Attempt
+				if t.retryAttempt <= 0 {
+					t.retryAttempt = 1
 				}
 			}
 		}
@@ -2156,9 +2234,15 @@ func (t *tui) onEvent(ev sweet.Record) {
 		if msg.StopReason == "error" && msg.ErrorMessage != "" {
 			t.items = append(t.items, item{kind: itemNote, text: "错误：" + msg.ErrorMessage})
 		}
+		if hasToolCall {
+			t.phase = phaseNextStep
+		}
 	case "tool_execution_start":
 		t.streamIdx, t.thinkIdx = -1, -1
 		t.streaming = false
+		t.phase = phaseWaiting
+		t.callingTool = ""
+		t.retryAttempt = 0
 		if ev.ParentToolCallID != "" {
 			// Sweet exposes tools through codemode by default, so the checklist
 			// normally arrives as a nested call. Like the top-level form it
@@ -2212,11 +2296,13 @@ func (t *tui) onEvent(ev sweet.Record) {
 				}
 			}
 			if ev.ParentToolCallID != "" {
+				t.afterToolEnd()
 				return
 			}
 		}
 		if ev.ParentToolCallID != "" {
 			t.finishNestedTool(ev)
+			t.afterToolEnd()
 			return
 		}
 		now := t.clockNow()
@@ -2258,6 +2344,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.requestStarted = now
 			t.resetReplyTiming()
 		}
+		t.afterToolEnd()
 	case "extension_ui_request":
 		switch ev.Method {
 		case "set_editor_text":
@@ -2318,6 +2405,9 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.busy = false
 		t.streaming = false
 		t.statusOverride = ""
+		t.phase = phaseNone
+		t.callingTool = ""
+		t.retryAttempt = 0
 		t.thinkStarted = time.Time{}
 		t.requestStarted = time.Time{}
 		t.resetReplyTiming()
@@ -2551,6 +2641,14 @@ func (t *tui) clockNow() time.Time {
 	return time.Now()
 }
 
+// afterToolEnd moves to the next-step phase once no tool is still running.
+func (t *tui) afterToolEnd() {
+	if t.busy && !t.toolRunning() && len(t.nestedStarts) == 0 {
+		t.phase = phaseNextStep
+		t.callingTool = ""
+	}
+}
+
 func (t *tui) toolRunning() bool {
 	for _, it := range t.items {
 		if it.kind != itemToolGroup {
@@ -2669,7 +2767,7 @@ func (t *tui) status() string {
 		return ""
 	}
 	tools := t.toolRunning() || len(t.nestedStarts) > 0
-	status := "思考中"
+	var status string
 	if tools {
 		status = t.runningToolStatus()
 		if n, first := t.runningSubagents(); n > 0 {
@@ -2683,10 +2781,39 @@ func (t *tui) status() string {
 				status = fmt.Sprintf("子代理 %d 个", n)
 			}
 		}
-	} else if t.streaming {
-		status = "生成中"
+	} else {
+		switch t.phase {
+		case phaseSending:
+			status = "正在发送"
+		case phaseWaiting:
+			status = "正在等待模型响应"
+		case phaseThinking:
+			status = "正在思考"
+		case phaseAnswering:
+			status = "正在回答"
+		case phaseCallingTool:
+			if name := strings.TrimSpace(t.callingTool); name != "" {
+				status = "正在调用 " + name
+			} else {
+				status = "正在调用工具"
+			}
+		case phaseNextStep:
+			status = "正在思考下一步"
+		case phaseRetrying:
+			if t.retryAttempt > 0 {
+				status = fmt.Sprintf("正在重试（第 %d 次）", t.retryAttempt)
+			} else {
+				status = "正在重试"
+			}
+		default:
+			if t.streaming {
+				status = "正在回答"
+			} else {
+				status = "正在思考"
+			}
+		}
 	}
-	showThinkingTokens := status == "思考中" || status == "生成中"
+	showThinkingTokens := status == "正在思考" || status == "正在回答"
 	if !t.thinkStarted.IsZero() {
 		d := t.clockNow().Sub(t.thinkStarted)
 		if d < 0 {
@@ -2770,9 +2897,9 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 	case itemThinking:
 		key := "thinking:" + formatCount(it.thinkingTokens)
 		if it.lines == nil || it.cacheW != width || it.cacheFor != key {
-			label := "思考中…"
+			label := "正在思考"
 			if it.thinkingTokens > 0 {
-				label = "思考中 " + formatCount(it.thinkingTokens) + " 词元"
+				label = "正在思考 " + formatCount(it.thinkingTokens) + " 词元"
 			}
 			it.lines = sweet.WrapText(label, []sweet.Span{{Text: "✻ ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
 			it.cacheW, it.cacheFor = width, key

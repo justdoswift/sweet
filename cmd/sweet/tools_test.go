@@ -62,7 +62,7 @@ func TestSubagentProgressUpdatesDigest(t *testing.T) {
 			t.Errorf("expanded subagent view missing %q:\n%s", want, all)
 		}
 	}
-	if got := tui.status(); !strings.Contains(got, "思考中") {
+	if got := tui.status(); !strings.Contains(got, "正在思考") {
 		t.Errorf("status after subagent ended = %q", got)
 	}
 }

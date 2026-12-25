@@ -39,6 +39,8 @@ var (
 	rpcKeyContent               = []byte("\"content\"")
 	rpcKeyToolName              = []byte("\"toolName\"")
 	rpcKeyReason                = []byte("\"reason\"")
+	rpcKeyAttempt               = []byte("\"attempt\"")
+	rpcKeyDelayMs               = []byte("\"delayMs\"")
 )
 
 func decodeMessageUpdateFast(line []byte) (Record, bool) {
@@ -101,6 +103,10 @@ func decodeAssistantEvent(raw []byte) (*AssistantEvent, bool) {
 			err = json.Unmarshal(val, &ev.ToolName)
 		case jsonKeyIs(key, rpcKeyReason):
 			err = json.Unmarshal(val, &ev.Reason)
+		case jsonKeyIs(key, rpcKeyAttempt):
+			err = json.Unmarshal(val, &ev.Attempt)
+		case jsonKeyIs(key, rpcKeyDelayMs):
+			err = json.Unmarshal(val, &ev.DelayMs)
 		}
 		if err != nil {
 			bad = true

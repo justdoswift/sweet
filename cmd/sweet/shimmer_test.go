@@ -18,33 +18,33 @@ func TestShimmerAnimatesEveryFooterStatusLabel(t *testing.T) {
 		thinkStarted: base, now: func() time.Time { return now },
 	}
 	if !view.shimmerActive() {
-		t.Fatal("思考中 should enable the shimmer")
+		t.Fatal("正在思考 should enable the shimmer")
 	}
 	spans := view.footerStatusSpans(view.status())
-	if len(spans) < 4 {
+	if len(spans) < 5 {
 		t.Fatalf("thinking spans = %+v", spans)
 	}
-	for i, r := range []rune("思考中") {
+	for i, r := range []rune("正在思考") {
 		if spans[i].Text != string(r) || !strings.HasPrefix(spans[i].Style, "38;2;") {
 			t.Fatalf("shimmer span %d = %+v, want per-rune truecolor", i, spans[i])
 		}
 	}
-	if spans[3].Style != "2" || !strings.Contains(spans[3].Text, "0秒") {
-		t.Fatalf("elapsed span = %+v, want dim timer", spans[3])
+	if spans[4].Style != "2" || !strings.Contains(spans[4].Text, "0秒") {
+		t.Fatalf("elapsed span = %+v, want dim timer", spans[4])
 	}
-	first := []sweet.Span{spans[0], spans[1], spans[2]}
+	first := append([]sweet.Span(nil), spans[:4]...)
 	now = base.Add(400 * time.Millisecond)
 	next := view.footerStatusSpans(view.status())
-	if first[0].Style == next[0].Style && first[1].Style == next[1].Style && first[2].Style == next[2].Style {
+	if first[0].Style == next[0].Style && first[1].Style == next[1].Style && first[2].Style == next[2].Style && first[3].Style == next[3].Style {
 		t.Fatal("shimmer colors did not move over time")
 	}
 
 	view.streaming = true
-	if view.status() != "生成中 · 0秒" || !view.shimmerActive() {
+	if view.status() != "正在回答 · 0秒" || !view.shimmerActive() {
 		t.Fatalf("streaming status = %q active=%v", view.status(), view.shimmerActive())
 	}
 	stream := view.footerStatusSpans(view.status())
-	for i, r := range []rune("生成中") {
+	for i, r := range []rune("正在回答") {
 		if stream[i].Text != string(r) || !strings.HasPrefix(stream[i].Style, "38;2;") {
 			t.Fatalf("stream shimmer span %d = %+v", i, stream[i])
 		}
