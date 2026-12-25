@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -57,6 +58,45 @@ func callGexiRPC(method string, params map[string]any) error {
 	return nil
 }
 
+// sweetAgentName is how this Sweet process names itself to Gexi. The
+// sweet-pig and sweet-go runtimes launch the same sweet binary with --pi
+// pointing at their own runtime, so the binary alone cannot tell them apart.
+func sweetAgentName() string {
+	if name := sweetAgentNameForArgs(os.Args); name != "sweet" {
+		return name
+	}
+	if pi := os.Getenv("SWEET_PI"); pi != "" {
+		return sweetAgentNameForPi(pi)
+	}
+	return "sweet"
+}
+
+// sweetAgentNameForArgs reads the runtime from the --pi flag, which every
+// wrapper passes explicitly: pig-sweet names the isolated PiG runtime and
+// sweet-go names the Go runtime; anything else is plain Sweet.
+func sweetAgentNameForArgs(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--pi" && i+1 < len(args):
+			return sweetAgentNameForPi(args[i+1])
+		case strings.HasPrefix(args[i], "--pi="):
+			return sweetAgentNameForPi(strings.TrimPrefix(args[i], "--pi="))
+		}
+	}
+	return "sweet"
+}
+
+func sweetAgentNameForPi(pi string) string {
+	slash := filepath.ToSlash(pi)
+	switch base := filepath.Base(slash); {
+	case base == "pig-sweet" || base == "sweet-pig" || strings.Contains(slash, "/sweet-pig/"):
+		return "sweet-pig"
+	case base == "sweet-go" || strings.Contains(slash, "/sweet-go/"):
+		return "sweet-go"
+	}
+	return "sweet"
+}
+
 // reportGexiEvent tells the Gexi window that Sweet's pane is working, finished
 // or waiting. Outside a Gexi pane GEXI_SOCKET/GEXI_PANE are unset and this is
 // a no-op.
@@ -66,7 +106,7 @@ func reportGexiEvent(kind, message, session string) {
 	if socket == "" || pane == "" {
 		return
 	}
-	params := map[string]any{"kind": kind, "agent": "sweet", "pane": pane}
+	params := map[string]any{"kind": kind, "agent": sweetAgentName(), "pane": pane}
 	if message != "" {
 		params["message"] = message
 	}
