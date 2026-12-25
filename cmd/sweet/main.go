@@ -39,7 +39,6 @@ func main() {
 	piPath := fs.String("pi", "", "pi executable (default: SWEET_PI, the pi next to sweet, then PATH)")
 	dir := fs.String("cwd", "", "working directory")
 	noHarness := fs.Bool("no-harness", false, "start pi without the sweet harness extensions")
-	fusion := fs.Bool("fusion", false, "start in Fusion orchestrator mode (lead plans and delegates to helper subagents)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -72,7 +71,7 @@ func main() {
 	if pi == "" {
 		pi = resolvePi()
 	}
-	env := withEnv(withFusionEnv(withoutGexiEventsEnv(os.Environ()), *fusion), "SWEET_VERSION", sweet.Version)
+	env := withEnv(withoutGexiEventsEnv(os.Environ()), "SWEET_VERSION", sweet.Version)
 	client, err := sweet.Start(sweet.Config{
 		Pi: pi, Args: piArgs, Dir: *dir, Env: env,
 		KeepRawStream: os.Getenv("SWEET_TRACE_STREAM") == "full",
@@ -86,21 +85,11 @@ func main() {
 	if prompt := strings.TrimSpace(strings.Join(fs.Args(), " ")); prompt != "" {
 		code = runOnce(client, prompt)
 	} else {
-		code = runREPL(client, *fusion)
+		code = runREPL(client)
 		printResumeHint(client)
 	}
 	_ = client.Close()
 	os.Exit(code)
-}
-
-// withFusionEnv sets SWEET_FUSION for the Pi child according to --fusion,
-// replacing any inherited value so the flag is the single source of truth.
-func withFusionEnv(env []string, on bool) []string {
-	out := withoutEnv(env, "SWEET_FUSION")
-	if on {
-		out = append(out, "SWEET_FUSION=1")
-	}
-	return out
 }
 
 func withEnv(env []string, key, value string) []string {
@@ -361,9 +350,9 @@ func responseError(resp sweet.Record) string {
 
 // runREPL picks the interactive front end: the Amp-style terminal UI on a
 // terminal, and a plain line loop when input is piped.
-func runREPL(client *sweet.Client, fusion bool) int {
+func runREPL(client *sweet.Client) int {
 	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
-		return runTUI(client, fusion)
+		return runTUI(client)
 	}
 	return runPlainREPL(client)
 }

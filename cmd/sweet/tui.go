@@ -241,7 +241,6 @@ type tui struct {
 	modelID        string
 	modelProvider  string
 	thinking       string
-	fusion         bool
 	trace          *sessionTrace
 	tokens         int
 	contextTokens  int    // latest valid assistant usage, for the context badge
@@ -345,7 +344,7 @@ type tui struct {
 	quit      bool
 }
 
-func runTUI(client *sweet.Client, fusion bool) int {
+func runTUI(client *sweet.Client) int {
 	fd := int(os.Stdin.Fd())
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
@@ -353,7 +352,7 @@ func runTUI(client *sweet.Client, fusion bool) int {
 	}
 	defer term.Restore(fd, oldState)
 
-	t := &tui{client: client, model: "pi", fusion: fusion, streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
+	t := &tui{client: client, model: "pi", streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
 	t.theme = loadThemeColors()
 	t.themeFile = strings.TrimSpace(os.Getenv("GEXI_THEME_FILE"))
 	prefs := loadSettings()
@@ -372,7 +371,6 @@ func runTUI(client *sweet.Client, fusion bool) int {
 		"model":        t.modelID,
 		"provider":     t.modelProvider,
 		"thinking":     t.thinking,
-		"fusion":       t.fusion,
 	})
 
 	keys := make(chan keyEvent, 64)
@@ -3355,9 +3353,6 @@ func (t *tui) composerTopLine(contentW int) (line sweet.Line, modelStart, modelW
 		left = t.footerStatusSpans(status)
 	}
 	model := t.model
-	if t.fusion {
-		model += " · Fusion"
-	}
 	badgeLabel, badgeStyle, hasBadge := t.checklistBadge()
 	badgeLabelW := sweet.DisplayWidth(badgeLabel)
 	if hasBadge && contentW >= badgeLabelW+6 {

@@ -264,36 +264,6 @@ func TestIsSetupCommand(t *testing.T) {
 	}
 }
 
-// TestWithFusionEnvReplacesInheritedValue: --fusion is the only source of
-// truth for the child's SWEET_FUSION flag.
-func TestWithFusionEnvReplacesInheritedValue(t *testing.T) {
-	env := withFusionEnv([]string{"HOME=/x", "SWEET_FUSION=1", "TERM=x"}, false)
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "SWEET_FUSION=") {
-			t.Fatalf("inherited fusion flag survived --fusion=false: %v", env)
-		}
-	}
-	env = withFusionEnv([]string{"HOME=/x", "SWEET_FUSION=1"}, true)
-	n := 0
-	for _, kv := range env {
-		if kv == "SWEET_FUSION=1" {
-			n++
-		}
-	}
-	if n != 1 {
-		t.Fatalf("SWEET_FUSION=1 appears %d times: %v", n, env)
-	}
-}
-
-// TestFusionLabelShownInInputBox: Fusion mode is visible next to the model.
-func TestFusionLabelShownInInputBox(t *testing.T) {
-	tui := &tui{width: 100, height: 20, model: "DeepSeek V4.1 Flash", fusion: true}
-	footer := strings.Join(frameSegments(tui.frame())[tui.height-2], "")
-	if !strings.Contains(footer, "DeepSeek V4.1 Flash · Fusion") {
-		t.Errorf("footer = %q, want Fusion label", footer)
-	}
-}
-
 func TestCodemodeHintAndSubagentModeUseChinese(t *testing.T) {
 	if got := codemodeHint("await tools.bash({}); await tools.read({});"); got != "工具：bash、read" {
 		t.Errorf("codemodeHint = %q, want 工具：bash、read", got)

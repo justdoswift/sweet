@@ -66,6 +66,25 @@ func TestInstallHarnessIsStable(t *testing.T) {
 	}
 }
 
+func TestInstallHarnessRemovesStaleExtensions(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SWEET_HARNESS_DIR", dir)
+	extDir := filepath.Join(dir, "extensions")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(extDir, "retired-extension.ts")
+	if err := os.WriteFile(stale, []byte("// retired"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallHarness(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale extension still exists (err=%v)", err)
+	}
+}
+
 // TestHarnessLoadsInRealPi is the smoke test to run after a Pi update: Pi
 // starts with sweet's embedded extensions in an isolated agent directory
 // (never the user's own), and the harness command shows up in its command

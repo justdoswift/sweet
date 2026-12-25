@@ -14,7 +14,7 @@
 
 ### OBS-001 · bash 后台执行，减少 codemode 内阻塞式轮询
 
-- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **状态**：待观察（代码已随 0.0.55–0.0.59 发布，待回填上线后样本）
 - **登记日期**：2026-12-22
 - **改动位置**：
   - `sweet/harness/extensions/sweet-tools.ts`：`bash` 新增可选 `background: true`，后台启动命令并立即返回 `pid`、`log_path`、`status_path`、`running`；命令结束后状态文件写入真实 `exit_code`；默认前台行为不变；提示引导长任务后台执行、并行任务一起检查、避免 `sleep`/轮询循环。
@@ -34,7 +34,7 @@
 
 ### OBS-002 · edit 锚点失败提示：首差异诊断与先读后改
 
-- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **状态**：待观察（代码已随 0.0.55–0.0.59 发布，待回填上线后样本）
 - **登记日期**：2026-12-22
 - **改动位置**：
   - `sweet/harness/extensions/sweet-tools.ts`：`editFailureHint` 在原有最近行/重复位置提示上，补充 `oldText` 对应行 vs 当前文件行的首个差异字符与列、可见空白/转义、缩进 tab/space 计数、多行锚点逐行对齐后的首个不匹配行，并给出精确的 `tools.read({path, offset, limit})` 读取范围；重叠编辑补充可执行提示；`edit` 工具描述强调先读当前内容、原样复制缩进与 JS/string 转义。
@@ -52,7 +52,7 @@
 
 ### OBS-003 · 迭代测试与重复全量测试规范
 
-- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **状态**：待观察（代码已随 0.0.55–0.0.59 发布，待回填上线后样本）
 - **登记日期**：2026-12-22
 - **改动位置**：
   - `sweet/harness/extensions/sweet-progress.ts`：`STOPPING_GUIDANCE` 新增规则：每次编辑不要重复全量测试；迭代只跑受影响包/测试（Go 示例 `go test ./pkg -run TestName`，迭代时不加 `-count=1` 以复用测试缓存）；最终树只跑一次全量测试；格式化、文档、git-status 等无关改动后不重跑未变化的全量测试/构建。
@@ -69,7 +69,7 @@
 
 ### OBS-004 · 请求断连自动重试的恢复统计
 
-- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **状态**：待观察（代码已随 0.0.55–0.0.59 发布，待回填上线后样本）
 - **登记日期**：2026-12-22
 - **改动位置**：
   - `cmd/sweet/trace_ops.go`、`cmd/sweet/trace.go`：trace 记录失败 request/turn 的待重试状态；收到 `auto_retry_end(success=true)` 时把本轮失败从 `failures`、`failure_kinds`、`failure_samples`、`last_error` 扣除并转入 `recovered`；重试耗尽（success=false）、中断或无重试结束的失败保持计数；`agent_settled`/新 turn 清理悬挂状态。原始 trace 事件仍保留失败 attempt，不篡改原始记录。
@@ -86,7 +86,7 @@
 
 ### OBS-005 · ego_browser/egolite 批处理与优先 evaluate
 
-- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **状态**：待观察（代码已随 0.0.55–0.0.59 发布，待回填上线后样本）
 - **登记日期**：2026-12-22
 - **改动位置**：
   - `sweet/harness/extensions/ego-browser.ts`：DESCRIPTION 新增 Batching / Evidence 规则：可预测流程合并进单脚本（goto/click/fill/waits/final evaluate），仅下一步依赖未知结果才新开轮次；状态与结果优先 `page.evaluate` 返回精简 JSON/text，只有视觉外观、布局、画布或用户明确需要视觉证明才 screenshot/读 PNG，反对每步截图。promptGuidelines 增加同等约束。
@@ -120,7 +120,7 @@
 
 ### OBS-006 · DeepSeek 退化回声回复的自动重试与历史清洗
 
-- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **状态**：待观察（代码已随 0.0.55–0.0.59 发布，待回填上线后样本）
 - **登记日期**：2026-12-23
 - **改动位置**：
   - `sweet/harness/extensions/deepseek-reasoning.ts`：
@@ -141,7 +141,7 @@
 
 ### OBS-007 · 流截断/畸形 SSE 错误的自动重试
 
-- **状态**：待观察（代码已改，未发布，尚无改动后上线样本）
+- **状态**：待观察（代码已随 0.0.55–0.0.59 发布，待回填上线后样本）
 - **登记日期**：2026-12-23
 - **改动位置**：
   - `sweet/harness/extensions/sweet-stream-retry.ts`：`message_end` 时，assistant 消息 `stopReason==="error"` 且 `errorMessage` 命中流截断/畸形帧（`malformed server-sent event JSON`、`malformed newline-delimited JSON`、`stream ended without finish_reason`、`stream ended before message_stop`、`stream ended before a terminal response event`）时，改写为 `Provider returned an error: stream interrupted (<原错误>)`，命中 Pi `isRetryableAssistantError` 正则，交给 Pi 原生自动重试（默认 maxRetries=3、2s 退避，失败 attempt 由 `_omitRecoveryAttempt` 从下次请求投影省略）。aborted、quota/billing、content_filter 和普通 provider 错误不改写。

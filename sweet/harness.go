@@ -56,6 +56,22 @@ func InstallHarness() ([]string, error) {
 		}
 		paths = append(paths, path)
 	}
+	// Remove extensions that are no longer embedded, so renamed or retired
+	// files do not linger in the user's harness folder.
+	embedded := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		embedded[filepath.Base(path)] = true
+	}
+	if existing, err := os.ReadDir(dir); err == nil {
+		for _, e := range existing {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".ts") || embedded[e.Name()] {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+				return nil, err
+			}
+		}
+	}
 	sort.Strings(paths)
 	return paths, nil
 }

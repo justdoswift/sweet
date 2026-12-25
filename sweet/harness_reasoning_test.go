@@ -10,13 +10,13 @@ import (
 	"time"
 )
 
-func TestStablePlanFPrompt(t *testing.T) {
+func TestStableReasoningGuidance(t *testing.T) {
 	piPath, err := exec.LookPath("pi")
 	if err != nil {
 		t.Skip("pi is not on PATH")
 	}
-	const planFSection = "## Plan F reasoning guidance"
-	const planF = "在执行任何会改变状态或涉及外部操作的动作之前，先阅读所有适用的标准操作流程、政策和约束条件。尽量减少思考 token：不要循环思考，也不要重新评估已经确定的决策。在给出最终回复之前，对每一项进行一次简短检查，确认没有遗漏任何规则、例外情况或边界情况。保持回复简洁。"
+	const reasoningSection = "## Reasoning guidance"
+	const reasoningGuidance = "在执行任何会改变状态或涉及外部操作的动作之前，先阅读所有适用的标准操作流程、政策和约束条件。尽量减少思考 token：不要循环思考，也不要重新评估已经确定的决策。在给出最终回复之前，对每一项进行一次简短检查，确认没有遗漏任何规则、例外情况或边界情况。保持回复简洁。"
 	const archivedD = "## Plan D tool behavior"
 	const archivedE = "尽量减少思考 token。只进行必要的推理。不要循环、重新评估正确的想法，或生成冗长的理论讨论。"
 	const archivedG = "## Plan G task-solving loop"
@@ -59,7 +59,7 @@ settled:
 		t.Fatal("provider saw no request")
 	}
 	sys := systemText(reqs[0])
-	for _, want := range []string{"sweet_plan_variant", planFSection, planF} {
+	for _, want := range []string{"sweet_reasoning", reasoningSection, reasoningGuidance} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("stable prompt missing %q", want)
 		}
