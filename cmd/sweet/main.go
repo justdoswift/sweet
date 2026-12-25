@@ -208,7 +208,7 @@ func handleEvent(client *sweet.Client, ev sweet.Record, s *turnState) bool {
 			}
 		}
 	case "tool_execution_start":
-		if ev.ParentToolCallID != "" {
+		if ev.EffectiveParentToolCallID() != "" {
 			break
 		}
 		s.newline()
@@ -220,7 +220,7 @@ func handleEvent(client *sweet.Client, ev sweet.Record, s *turnState) bool {
 		}
 		fmt.Printf("⏺ %s %s\n", ev.ToolName, args)
 	case "tool_execution_end":
-		if ev.IsError && ev.ParentToolCallID == "" {
+		if ev.IsError && ev.EffectiveParentToolCallID() == "" {
 			s.newline()
 			fmt.Printf("  ✗ %s\n", ev.ToolName)
 		}

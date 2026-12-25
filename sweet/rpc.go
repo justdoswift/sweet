@@ -57,6 +57,28 @@ type Usage struct {
 	TotalTokens int  `json:"totalTokens"`
 }
 
+// EffectiveParentToolCallID returns the parent call id that owns this tool
+// call. Runtimes that emit nested calls from codemode (PiG) encode the parent
+// only in the call id as "<parent>/<index>" without a parentToolCallId field;
+// falling back to that prefix keeps nested calls from being counted as
+// top-level. An explicit parentToolCallId always wins.
+func (r Record) EffectiveParentToolCallID() string {
+	if r.ParentToolCallID != "" {
+		return r.ParentToolCallID
+	}
+	id := r.ToolCallID
+	i := strings.LastIndexByte(id, '/')
+	if i <= 0 || i == len(id)-1 {
+		return ""
+	}
+	for _, c := range id[i+1:] {
+		if c < '0' || c > '9' {
+			return ""
+		}
+	}
+	return id[:i]
+}
+
 // Record is one JSONL line from Pi: a command response, a session event, or
 // an extension UI request. The protocol's families share a flat object, so
 // the fields of all of them live here and only the matching ones are set.

@@ -114,6 +114,28 @@ func TestNestedToolCallsStayInParentGroup(t *testing.T) {
 	}
 }
 
+// TestPigNestedToolCallsStayInParentGroup: PiG marks codemode's nested calls
+// only with a "<parent>/<n>" tool call id and no parentToolCallId. The TUI
+// must still fold them into the parent's tool line rather than showing a
+// second top-level tool.
+func TestPigNestedToolCallsStayInParentGroup(t *testing.T) {
+	tui := &tui{width: 100, streamIdx: -1, thinkIdx: -1, busy: true, toolStarts: map[string]time.Time{}}
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: "call_7e07", ToolName: "codemode", Args: json.RawMessage(`{"code":"const r = await tools.bash({command: 'go test ./...'})"}`)})
+	tui.onEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: "call_7e07/1", ToolName: "bash", Args: json.RawMessage(`{"command":"go test ./..."}`)})
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "call_7e07/1", ToolName: "bash"})
+	tui.onEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "call_7e07", ToolName: "codemode"})
+	if len(tui.items) != 1 || len(tui.items[0].tools) != 1 {
+		t.Fatalf("nested pig call became its own tool: %+v", tui.items)
+	}
+	lines := tui.items[0].render(100, false)
+	if len(lines) != 1 {
+		t.Fatalf("collapsed codemode group = %d lines, want 1: %+v", len(lines), lines)
+	}
+	if got := lineText(lines[0]); got != "✓ 运行了 1 个命令 ▸" {
+		t.Errorf("summary = %q", got)
+	}
+}
+
 // TestToolDigestFitsWidth: an Amp-style summary never exceeds the terminal
 // width, even with many categories or CJK text.
 func TestToolDigestFitsWidth(t *testing.T) {

@@ -179,3 +179,54 @@
   - 护栏：工具行为等价性（bash 后台/超时/截断/edit hint/codemode 预检/DeepSeek 清洗/流重试）、TUI/App RPC 事件完整性、现有 pi 路径零回归、隔离目录不写 \`~/.pi\`。
 - **对比方法**：用同一组任务在隔离 HOME/PIG_HOME 下分别跑 A（现有 Sweet）与 B（pig Go harness），记录 RSS/耗时/trace 与工具结果；样本不足前保持“待观察”。
 - **改动后结果**：待观察（仅本地空闲内存 A/B 与注册/单测验证；未做真实模型任务 A/B，未发布）。
+
+
+### OBS-010 · Sweet 后端 A/B：sweet-bolt（Pi-Bolt 1.7.2 / Pi 1.11.0）与 sweet-pig（A+C、无 D）
+
+- **状态**：已完成单轮 A/B；未提交、未发布。
+- **登记日期**：2026-12-25
+- **改动位置**：
+  - `Sweet/eval/harbor/sweet_agent.py`：新增 `pi_runtime=pi-bolt`（别名 pi-bolt/pi_bolt/pibolt/bolt/sweet-bolt/sweet_bolt/sweetbolt）。setup 阶段上传 `build/linux-amd64/bin/pi-bolt-linux-x64.tar.gz`（Pi-Bolt 官方 1.7.2 linux-x64 发布包）解压到 `/opt/sweet/pi-bolt`，run 阶段用 `/opt/sweet/pi-bolt/pi-bolt-linux-x64/pi` 作为 `SWEET_PI`，走 Sweet 自带 TS harness（无 `--no-harness`）。
+  - D 项（收敛阈值提前）已从 `~/worktrees/Sweet-pig-harness` 撤回（`events.go` 恢复 0.5/0.75/0.9，补丁存 `/tmp/pig-D-thresholds.patch`）；无 D 的 sweet-pig Piglet Binary 重建为 darwin/arm64（`~/.local/share/sweet-pig/bin/pig-sweet-bin`）与 linux/amd64（`Sweet/build/linux-amd64/bin/sweet-pig-linux-amd64`），`strings` 确认新文案计数 0。
+  - A 项（Sweet 嵌套工具统计修复）保留在 Sweet main 工作树，Linux `sweet` 二进制已重建。
+- **兼容性结论**：Pi-Bolt 1.7.2 支持 `--mode rpc`，`get_state` 在 darwin 与 Debian bookworm 容器返回 success；Sweet 单题冒烟 `fht-ab-bolt-smoke` reward 1.0（2 请求），summary 仅 `tool/codemode`（A 项口径生效）。10 题中 9 题正常跑完；`mteb-leaderboard` 在 sweet-bolt 下启动 0.4–0.7 秒即退出、`sweet: write |1: broken pipe`、无 trace，单题重跑 `fht-ab-bolt-mteb-retry` 复现（Pi-Bolt 在该题容器无法启动，根因待查：该题镜像本地为 linux/arm64 Debian 12，其余 9 题均为 linux/amd64；已定位根因：Pi-Bolt 的 `linux-x64/pi` 是动态链接 ELF（interpreter `/lib64/ld-linux-x86-64.so.2`），而 `mteb-leaderboard` 任务镜像只提供 `linux/arm64`（Debian bookworm aarch64），Harbor 按镜像原生 arm64 运行，x86-64 加载器缺失 → Pi-Bolt 启动即退出 → Sweet 第一次写 stdin 报 `write |1: broken pipe`；旧 pig/Sweet 是静态链接 Go 二进制所以不受影响。验证：同一 arm64 镜像里换官方 `pi-bolt-linux-arm64` 二进制 `get_state` 返回 success（rc=0）；在 amd64 变体镜像（`--platform linux/amd64`）里 x64 Pi-Bolt + Sweet 全流程跑通（rc=0 回复 OK）。修复方向：`sweet_agent.py` 按任务镜像架构选择 Pi-Bolt 包（arm64 镜像用 pi-bolt-linux-arm64，amd64 镜像用 linux-x64），或强制任务在 amd64 平台运行）。**已实现按架构分发（2026-12-25）**：`eval/harbor/sweet_agent.py` 的 pi-bolt 分支在 setup 阶段执行 `uname -m`：`aarch64/arm64` 选 `pi-bolt-linux-arm64.tar.gz`（来自 `build/linux-amd64/bin/` 或 `build/linux-arm64/bin/`），`x86_64/amd64` 选 `pi-bolt-linux-x64.tar.gz`，解压到 `/opt/sweet/pi-bolt/<bundle>/pi` 并把该路径记入 `self._sweet_pi_bolt_bin` 供 run 阶段作为 `SWEET_PI`。验证：kv-store-grpc（amd64 镜像）识别 x86_64 用 x64 包、reward 1.0（56s）；mteb-leaderboard（arm64 镜像）识别 aarch64 用 arm64 包。
+- **A/B 结果（2026-12-25，同模型 `magpie/vercel/deepseek/deepseek-v4.1-flash-1214`、FHT 10 题、`timeout_sec=1200`、`-n 5`）**：
+  - 完成率：旧 pig 基线 `fht-ab-pig` 9/10；`fht-ab-sweetbolt`（sweet-bolt）7/10；`fht-ab-sweetpig-nod`（A+C 无 D）7/10。
+  - `sweet-bolt` 通过 7 题：kv-store-grpc、log-summary-date-ranges、model-extraction-relu-logits、openssl-selfsigned-cert、pypi-server、regex-log、schemelike-metacircular-eval；失败：caffe-cifar-10（Harbor RuntimeError：1200s 外层超时）、dna-assembly（Primer 断言失败，答案错）、mteb-leaderboard（启动崩溃 broken pipe）。
+  - `sweet-pig-nod` 通过 7 题：同 sweet-bolt 的 7 题；失败：caffe-cifar-10（1200s 外层超时 RuntimeError）、dna-assembly（Primer 断言失败）、mteb-leaderboard（跑完 911.6s，test_data_matches 断言失败）。
+  - 通过题平均（各自）：旧 pig 292.2s / 12.2 req / 19877 out；sweet-bolt 226.8s / 8.1 req / 15610 out；sweet-pig-nod 328.1s / 10.7 req / 21154 out。
+  - 公共通过 7 题同口径均值（旧 pig → sweet-bolt → sweet-pig-nod）：elapsed 118.5s → 226.8s（+91.4%）→ 328.1s（+176.9%）；requests 7 → 8（+18.8%）→ 11（+56.2%）；output tokens 9883 → 15610（+57.9%）→ 21154（+114.0%）。注：这一轮公共题包含 schemelike（bolt 1018.6s / nod 1135.0s；旧 pig 273.2s），单题波动主导了均值，不能只看均值。
+- **旧 pig 重跑对照（`fht-ab-pig-rerun`，2026-12-25 18:47–19:15，同模型同 10 题，旧 `pig + pig-ext + pig-cache` 流程，Sweet 为不含 A 的 0.0.68 构建，C 已移出）**：
+  - 完成率 **7/10**（与 A+C 无 D 的 7/10、sweet-bolt 的 7/10 相同，均低于最早基线 9/10）：通过 kv-store-grpc、log-summary-date-ranges、model-extraction-relu-logits、mteb-leaderboard、openssl-selfsigned-cert、regex-log、schemelike-metacircular-eval；失败 caffe-cifar-10（1200s 外层超时 RuntimeError）、dna-assembly（`test_primers`：Primer must be…，答案错误）、pypi-server（`test_api`：安装 vectorops 后 API 断言失败）。
+  - 通过题 agent 平均 322.1s；`mteb-leaderboard` 737.9s/通过、`schemelike` 735.2s/通过、`dna-assembly` 472.3s 失败。用旧 pig 基线 9/10、重跑 7/10、A+C 7/10、bolt 7/10 可见单轮方差覆盖了原先的 2 题差异：例如 pypi-server 基线通过、重跑失败、A+C 通过；dna-assembly 基线通过、重跑/A+C/bolt 都失败；caffe 基线 981s 失败（无异常）、重跑/A+C/bolt 都 1200s 超时。**旧 pig 重跑同样 7/10 → 无证据表明 A 或 C 有副作用，差的 2 题是模型/环境单轮波动**。
+  - 流程核验：该重跑 trace 中 `kv-store-grpc` operations 同时出现 `tool/bash`（9 次/62.2s）与 `tool/codemode`（8 次/63.6s），证明用的是未含 A 的 Sweet 二进制；trace_start argv 为 `/opt/sweet/bin/sweet --no-session --model ... --no-harness`，走旧 pig 流程。
+- **结论**：
+  - `sweet-bolt`（Pi-Bolt）与 Sweet 的 RPC/harness 基本兼容，9/10 题可正常跑；但 `mteb-leaderboard` 启动崩溃（broken pipe，重跑复现），是上线阻塞项；完成率 7/10 低于旧 pig 9/10。
+  - `sweet-pig` 去掉 D 后用 A+C 版本完成率 7/10（与带 D 的 7/10 相同），`schemelike` 恢复通过（1135.0s，未再出现 pi exited），但 `dna-assembly` 仍失败、`caffe-cifar-10` 变成 1200s 外层超时；单轮波动大，需多轮重复才能下结论。
+
+### OBS-009 · PiG Go harness 收敛提醒提前（时间预算阈值 35/60/80/92%）
+
+- **状态**：待观察（改动仅在 `~/worktrees/Sweet-pig-harness` 分支 `pig-harness` 的 worktree，未合并、未发布；Sweet main 未改 pig prompt/工具能力）
+- **登记日期**：2026-12-25
+- **改动位置**：`~/worktrees/Sweet-pig-harness/sweet/harness/sweet-harness/events.go`
+  - `registerProgressEvents` 的时间预算提醒阈值由 `0.5/0.75/0.9` 提前为 `0.35/0.6/0.8/0.92`（`SWEET_TIME_BUDGET_SEC` 存在时，按模型请求时经过的时间计算，同一会话每档只发一次）。
+  - `timeReminder` 按档位细分文案：≥35% 开始收敛（只保留直接产出/验证答案的步骤）；≥60% 收尾（完成当前步骤、写出要求的输出或答案并总结，不再开始新搜索/下载/额外验证）；≥80% 立即停止探索并交付当前最佳结果；≥92% 停止一切工具调用、立刻写出要求的输出或答案（即使不完整）。
+  - 不改 prompt 小节（`sweet_subagents`/`codemode` 描述等保持 B 项冻结基线）、不改 `sweet_tools.go` 预算/工具实现、不改模型与任务集。
+- **改动前基线（2026-12-25 `jobs-rs/fht-ab-pig`，FHT `frontier-harness-eval/frontier-harness-eval@v1.1.0`，10 题一次，模型 `magpie/vercel/deepseek/deepseek-v4.1-flash-1214`，`timeout_sec=1200`，Sweet 0.0.68 + pig 运行在 pig-ext/pig-cache 上）**：
+  - 完成率 9/10（唯一失败 `caffe-cifar-10`，reward 0，elapsed 981.8s，异常为空）；通过题：`dna-assembly` 23 req/850.6s、`kv-store-grpc` 8/103.6s、`log-summary-date-ranges` 5/28.3s、`model-extraction-relu-logits` 7/247.3s、`mteb-leaderboard` 39/949.7s、`openssl-selfsigned-cert` 4/26.9s、`pypi-server` 8/52.2s、`regex-log` 4/98.1s、`schemelike-metacircular-eval` 12/273.2s。
+  - 通过题平均：请求数 12.2、elapsed 292.2s（合计 2629.8s）、output tokens 19877、input tokens 39925、成本合计 $0.1715；10 题合计请求 128、output tokens 193589。
+  - 注：该基线 trace 里的 `tool/bash` 等嵌套工具被 Sweet 重复计入顶层（A 项已修，见 Gexi/Sweet 侧记录），这里的主指标只用 request/elapsed/reward，不受该统计口径影响。
+- **观察指标（固定口径，同模型同任务同 FHT 参数）**：
+  - 主指标：通过题数/完成率；每题 reward；通过题平均请求数、平均 elapsed、output tokens；每题 `trace_end.elapsed_ms` 与 trial `agent_execution` 墙钟；失败题（尤其 `caffe-cifar-10`）是否仍失败或超时。
+  - 护栏：完成率不得下降（≥9/10）；任务 reward 不退化（逐题对比）；输出/答案完整性不被提前收敛截断（verifier reward 为准）；成本不显著上升。
+- **对比方法**：改动后用同一模型/任务集/参数重跑 10 题（`jobs-rs/fht-ab-pig2`），与 `jobs-rs/fht-ab-pig` 逐题对比 reward、请求数、elapsed、tokens；使用 Sweet A 项修复后的二进制统计，同时用原始 trace 的 request 操作对照。
+- **改动后结果（2026-12-25 单轮 A/B：`jobs-rs/fht-ab-pig2`，同模型/system/10 题/`timeout_sec=1200`/`-n 5`，pig 走 Piglet Binary + D 阈值 0.35/0.6/0.8/0.92，Sweet 为 A 项修复后二进制）**：
+  - 完成率 **7/10（70%）**，基线 9/10（90%）：护栏未达标，**D 当前不能判定为可上线优化**。
+  - 逐题 reward 变化：`dna-assembly` 1→0、`schemelike-metacircular-eval` 1→0；`caffe-cifar-10` 0→0（仍失败）；其余 7 题保持 1。
+  - 公共通过题（7 题）同口径均值：elapsed 215.1s→191.9s（**-10.8%**，中位 98.1s→63.4s）；requests 10.7→10.4（-2.7%）；output tokens 12,795.9→15,424.9（**+20.5%**）；cost +12.8%。逐题：`kv-store-grpc` 103.6→54.3s、`log-summary-date-ranges` 28.3→12.8s、`mteb-leaderboard` 949.7→792.0s、`openssl-selfsigned-cert` 26.9→20.5s、`regex-log` 98.1→63.4s 变快；`model-extraction-relu-logits` 247.3→334.8s、`pypi-server` 52.2→65.4s 变慢。
+  - 全部 10 题：agent 均值 363.1s→332.7s；trial wall 均值 632.8s→519.3s；但 `caffe-cifar-10` 1113.3s/49 req（基线 981.8s/18 req）、`dna-assembly` 403.7s/13 req（基线 850.6s/23 req）等失败题占时改变了均值口径，不能只看均值。
+  - 失败归因（基于 trace）：
+    - `dna-assembly`：agent 在 403.7s（33.6% × 1200s）即自行结束，**低于新 35% 阈值（420s），未收到任何时间提醒**；失败断言为反向引物退火长度 49 > 45（模型给错答案）。与本项阈值改动无直接证据关联，属题级波动/答案错误，但完成率护栏仍计为退化。
+    - `schemelike-metacircular-eval`：最后一个嵌套 bash（`timeout=300`）在 t_ms=142437 启动，约 310.5s 后 pig 进程消失（无 `tool_execution_end`，trace 被记为 unsettled），sweet.err 仅 `sweet: pi exited`、exit_code=1。旧 pig 基线同样有 5m00s bash 超时（`caffe-cifar-10`）且能继续。本机 darwin Piglet Binary + `SWEET_BASH_TIMEOUT=3` 复现超时后进程存活（rc=0），未能直接复现退出；根因待查（需保留 pig stderr / 针对 Piglet Binary 融合模式跑 timeout 路径），不排除 C 项融合运行时的超时回归。
+  - 统计口径验证：`fht-ab-pig2` 的 summary 中 pig 嵌套工具已正确归并（如 `kv-store-grpc` operations 仅 `request/*`、`task/task`、`tool/codemode`、`turn/turn`；`mteb-leaderboard` tool/codemode 32 次 552.2s，无重复 `tool/bash`）；A 项修复在真实评测 trace 上生效。
+  - 结论/下一步：A 项（Sweet 统计口径）已验证可保留；C 项 Piglet Binary 构建、冒烟与本地安装已验证；D 项单轮 A/B 完成率 9/10→7/10 未过护栏、速度收益仅公共通过题 -10.8%（且 output tokens +20.5%），**建议先不合并/不发布 D，扩大样本并排查 `schemelike` 的 pi exited，再决定是否采纳提前阈值**。

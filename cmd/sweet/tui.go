@@ -2401,7 +2401,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.phase = phaseWaiting
 		t.callingTool = ""
 		t.progressAfterRetry()
-		if ev.ParentToolCallID != "" {
+		if ev.EffectiveParentToolCallID() != "" {
 			// Sweet exposes tools through codemode by default, so the checklist
 			// normally arrives as a nested call. Like the top-level form it
 			// updates the badge and popup only, never the transcript.
@@ -2440,7 +2440,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.items = append(t.items, item{kind: itemToolGroup, tools: []toolCall{call}})
 		}
 	case "tool_execution_update":
-		if ev.ParentToolCallID != "" {
+		if ev.EffectiveParentToolCallID() != "" {
 			return
 		}
 		if tc := t.findToolCall(ev.ToolCallID); tc != nil && tc.name == "subagent" {
@@ -2453,12 +2453,12 @@ func (t *tui) onEvent(ev sweet.Record) {
 					t.applyChecklist(items)
 				}
 			}
-			if ev.ParentToolCallID != "" {
+			if ev.EffectiveParentToolCallID() != "" {
 				t.afterToolEnd()
 				return
 			}
 		}
-		if ev.ParentToolCallID != "" {
+		if ev.EffectiveParentToolCallID() != "" {
 			t.finishNestedTool(ev)
 			t.afterToolEnd()
 			return
@@ -2856,7 +2856,7 @@ func (t *tui) findToolCall(id string) *toolCall {
 // workflow's subagent_launch) on the parent call and its summary operations.
 // The first nested event replaces the up-front script parse with exact args.
 func (t *tui) noteNestedTool(ev sweet.Record) {
-	tc := t.findToolCall(ev.ParentToolCallID)
+	tc := t.findToolCall(ev.EffectiveParentToolCallID())
 	if tc == nil || ev.ToolName == "" {
 		return
 	}

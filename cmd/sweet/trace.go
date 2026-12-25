@@ -307,7 +307,7 @@ func (tr *sessionTrace) recordToolEvent(ev sweet.Record) {
 		if ev.ToolCallID == "" {
 			return
 		}
-		start := traceToolStart{tMs: tr.elapsedMs(), name: ev.ToolName, parent: ev.ParentToolCallID}
+		start := traceToolStart{tMs: tr.elapsedMs(), name: ev.ToolName, parent: ev.EffectiveParentToolCallID()}
 		if ev.ToolName == "bash" {
 			start.setup = isSetupCommand(commandFromArgs(ev.Args))
 		}
@@ -326,7 +326,7 @@ func (tr *sessionTrace) recordToolEvent(ev sweet.Record) {
 		if duration <= 0 && ok && now >= start.tMs {
 			duration = now - start.tMs
 		}
-		name, parent, setup := ev.ToolName, ev.ParentToolCallID, false
+		name, parent, setup := ev.ToolName, ev.EffectiveParentToolCallID(), false
 		if ok {
 			if name == "" {
 				name = start.name

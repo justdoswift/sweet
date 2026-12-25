@@ -227,3 +227,86 @@ func TestTraceAutoRetryRecoveryAccounting(t *testing.T) {
 		}
 	})
 }
+
+// TestTraceCountsPigNestedToolCallsOnce: PiG emits codemode's nested tools
+// with call ids like "<parent>/1" and no parentToolCallId. They must be
+// folded into the parent operation instead of being counted as top-level
+// tools, otherwise codemode time and its bash/read/edit children are summed
+// twice in summary.jsonl and the stats view.
+func TestTraceCountsPigNestedToolCallsOnce(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SWEET_LOG_DIR", dir)
+	t.Setenv("SWEET_LOG", "1")
+	tr := newSessionTrace("test")
+	if tr == nil {
+		t.Fatal("newSessionTrace returned nil")
+	}
+	parent := "call_e8c876d7b9114941b490651b97b41b7b"
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: parent, ToolName: "codemode"})
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: parent + "/1", ToolName: "write"})
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: parent + "/1", ToolName: "write", DurationMs: 12})
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: parent + "/2", ToolName: "bash"})
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: parent + "/2", ToolName: "bash", DurationMs: 77, IsError: true})
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: parent, ToolName: "codemode", DurationMs: 1121})
+	// A top-level call whose id happens to contain a slash with a non-numeric
+	// suffix must stay top-level.
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_start", ToolCallID: "call_multi/bash", ToolName: "bash"})
+	tr.recordToolEvent(sweet.Record{Type: "tool_execution_end", ToolCallID: "call_multi/bash", ToolName: "bash", DurationMs: 40})
+	tr.close()
+
+	data, err := os.ReadFile(filepath.Join(dir, "summary.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := splitLines(data)
+	var rec map[string]any
+	if err := json.Unmarshal(lines[len(lines)-1], &rec); err != nil {
+		t.Fatalf("summary line: %v", err)
+	}
+	ops := rec["operations"].(map[string]any)
+	codemode, ok := ops["tool/codemode"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing tool/codemode in operations: %v", ops)
+	}
+	if codemode["count"].(float64) != 1 || codemode["total_ms"].(float64) != 1121 || codemode["failures"].(float64) != 0 {
+		t.Fatalf("tool/codemode = %v, want count 1 total_ms 1121 failures 0", codemode)
+	}
+	for _, nested := range []string{"tool/write", "tool/read", "tool/edit"} {
+		if _, exists := ops[nested]; exists {
+			t.Fatalf("nested %s leaked into top-level operations: %v", nested, ops[nested])
+		}
+	}
+	bash, ok := ops["tool/bash"].(map[string]any)
+	if !ok {
+		t.Fatalf("top-level bash missing: %v", ops)
+	}
+	if bash["count"].(float64) != 1 || bash["total_ms"].(float64) != 40 {
+		t.Fatalf("tool/bash = %v, want only the top-level call (count 1, 40ms)", bash)
+	}
+	// The nested failing bash is attributed to its parent codemode call as a
+	// root tool, not reported as a separate top-level failure.
+	if _, hasFailures := codemode["root_tools"]; hasFailures {
+		t.Fatalf("codemode recorded a root_tool for a successful parent: %v", codemode)
+	}
+}
+
+func TestEffectiveParentToolCallID(t *testing.T) {
+	cases := []struct {
+		id, parent, want string
+	}{
+		{"call_a/1", "", "call_a"},
+		{"call_a/12", "call_a", "call_a"},
+		{"call_a/1/2", "", "call_a/1"},
+		{"call_a", "", ""},
+		{"call_a/abc", "", ""},
+		{"call_a/", "", ""},
+		{"/1", "", ""},
+		{"", "", ""},
+	}
+	for _, c := range cases {
+		r := sweet.Record{ToolCallID: c.id, ParentToolCallID: c.parent}
+		if got := r.EffectiveParentToolCallID(); got != c.want {
+			t.Errorf("EffectiveParentToolCallID(%q, parent %q) = %q, want %q", c.id, c.parent, got, c.want)
+		}
+	}
+}
