@@ -3487,7 +3487,9 @@ func (t *tui) buildFrame() *frameOutput {
 	return &frameOutput{width: w, height: h, screen: screen, cursorRow: cursorRow, cursorCol: cursorCol}
 }
 
-var turnLoadingFrames = []rune("░▒▓█▓▒░")
+const turnLoadingInterval = 180 * time.Millisecond
+
+var turnLoadingFrames = []rune("▫▪■▪")
 
 func (t *tui) turnLoadingActive() bool {
 	return t.busy && !t.thinkStarted.IsZero()
@@ -3500,7 +3502,7 @@ func (t *tui) turnLoadingLine() sweet.Line {
 		return nil
 	}
 	frames := turnLoadingFrames
-	i := int(t.clockNow().UnixMilli()/160) % len(frames)
+	i := int(t.clockNow().UnixMilli()/turnLoadingInterval.Milliseconds()) % len(frames)
 	if i < 0 {
 		i += len(frames)
 	}

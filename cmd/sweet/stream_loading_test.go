@@ -55,9 +55,9 @@ func TestTurnLoadingSitsLeftUnderLatestContentForWholeTurn(t *testing.T) {
 	tui.items = []item{{kind: itemAssistant, text: "第一行正文\n第二行正文"}}
 	checkShown("non-text phase")
 
-	next := base.Add(160 * time.Millisecond)
+	next := base.Add(turnLoadingInterval)
 	tui.now = func() time.Time { return next }
-	wantFrame := turnLoadingFrames[int(next.UnixMilli()/160)%len(turnLoadingFrames)]
+	wantFrame := turnLoadingFrames[int(next.UnixMilli()/turnLoadingInterval.Milliseconds())%len(turnLoadingFrames)]
 	if got := tui.turnLoadingLine(); got[0].Text != string(wantFrame) {
 		t.Fatalf("next loading frame = %q, want %q", got[0].Text, wantFrame)
 	}
