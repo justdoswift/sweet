@@ -10,9 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,7 +21,7 @@ import (
 // Version is sweet's own version, independent of both Gexi and the Pi it
 // runs on. Sweet releases bump this and update themselves from the sweet
 // repository's release feed.
-const Version = "0.0.63"
+const Version = "0.0.64"
 
 // Config describes how to start the Pi process behind a Client.
 type Config struct {
@@ -88,9 +88,15 @@ type Record struct {
 	Raw json.RawMessage `json:"-"`
 	// agent_settled
 	Aborted bool `json:"aborted,omitempty"`
-	// auto_retry_start
-	Attempt int   `json:"attempt,omitempty"`
-	DelayMs int64 `json:"delayMs,omitempty"`
+	// auto_retry_start / auto_retry_end
+	Attempt      int    `json:"attempt,omitempty"`
+	MaxAttempts  int    `json:"maxAttempts,omitempty"`
+	DelayMs      int64  `json:"delayMs,omitempty"`
+	ErrorMessage string `json:"errorMessage,omitempty"`
+	FinalError   string `json:"finalError,omitempty"`
+	// extension_error
+	ExtensionPath string `json:"extensionPath,omitempty"`
+	Event         string `json:"event,omitempty"`
 
 	// extension_ui_request
 	Method     string   `json:"method,omitempty"`
@@ -116,6 +122,7 @@ type Client struct {
 	cmd    *exec.Cmd
 	in     io.WriteCloser
 	events chan Record
+	stderr *limitedBuffer
 
 	writeMu sync.Mutex
 	nextID  atomic.Int64
@@ -138,7 +145,8 @@ func Start(cfg Config) (*Client, error) {
 	cmd := exec.Command(path, args...)
 	cmd.Dir = cfg.Dir
 	cmd.Env = cfg.Env
-	cmd.Stderr = os.Stderr
+	stderr := &limitedBuffer{}
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -152,8 +160,42 @@ func Start(cfg Config) (*Client, error) {
 	}
 	c := newClient(stdin, stdout)
 	c.cmd = cmd
+	c.stderr = stderr
 	c.keepRawStream = cfg.KeepRawStream
 	return c, nil
+}
+
+// limitedBuffer keeps the tail of a process's stderr for the final error
+// message when the runtime exits unexpectedly.
+type limitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Write(p)
+	if b.buf.Len() > 4096 {
+		s := b.buf.String()
+		b.buf.Reset()
+		b.buf.WriteString(s[len(s)-2048:])
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(b.buf.String())
+}
+
+// StderrText returns the tail of the runtime's stderr, for exit reporting.
+func (c *Client) StderrText() string {
+	if c == nil || c.stderr == nil {
+		return ""
+	}
+	return c.stderr.String()
 }
 
 // newClient wires a client to an already-open stream. Start uses the pipes
@@ -190,6 +232,10 @@ func (c *Client) readLoop(out io.Reader) {
 func (c *Client) handle(line []byte) {
 	rec, ok := decodeClientRecord(line, c.keepRawStream)
 	if !ok {
+		select {
+		case c.events <- Record{Type: "parse_error"}:
+		case <-c.done:
+		}
 		return
 	}
 	if rec.Type == "response" {

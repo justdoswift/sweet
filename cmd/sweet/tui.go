@@ -232,6 +232,13 @@ type tui struct {
 	phase          tuiPhase
 	callingTool    string
 	retryAttempt   int
+	retryError     string
+	retryNoted     int
+	pendingError   string
+	aborting       bool
+	abortNoted     bool
+	parseErrorSeen bool
+	exitMessage    string
 
 	compacting          bool
 	compactionStarted   time.Time
@@ -403,7 +410,12 @@ func runTUI(client *sweet.Client) int {
 	// SGR mouse reporting: clicks toggle the pinned tool group and the wheel
 	// scrolls the transcript.
 	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[>1u")
-	defer fmt.Print("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l")
+	defer func() {
+		fmt.Print("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l")
+		if t.exitMessage != "" {
+			fmt.Fprintln(os.Stderr, t.exitMessage)
+		}
+	}()
 	t.size()
 	t.draw()
 	ticker := time.NewTicker(time.Second)
@@ -455,6 +467,10 @@ func runTUI(client *sweet.Client) int {
 				continue
 			}
 		case <-client.Done():
+			if !t.quit {
+				reason := errorSummary(client.StderrText(), "模型运行时已退出")
+				t.exitMessage = "连接已断开：" + reason
+			}
 			t.quit = true
 		}
 		if !t.quit {
@@ -1880,6 +1896,12 @@ func (t *tui) beginTurn(text string) {
 	t.phase = phaseSending
 	t.callingTool = ""
 	t.retryAttempt = 0
+	t.retryError = ""
+	t.retryNoted = 0
+	t.pendingError = ""
+	t.aborting = false
+	t.abortNoted = false
+	t.parseErrorSeen = false
 	t.thinkStarted = now
 	t.thinkText = ""
 	t.thinkingTokens = 0
@@ -1950,6 +1972,9 @@ func (t *tui) onResponse(r cmdResult) {
 			t.phase = phaseNone
 			t.callingTool = ""
 			t.retryAttempt = 0
+			t.retryError = ""
+			t.pendingError = ""
+			t.aborting = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.resetReplyTiming()
@@ -1968,6 +1993,9 @@ func (t *tui) onResponse(r cmdResult) {
 			t.phase = phaseNone
 			t.callingTool = ""
 			t.retryAttempt = 0
+			t.retryError = ""
+			t.pendingError = ""
+			t.aborting = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.resetReplyTiming()
@@ -2007,6 +2035,9 @@ func (t *tui) onResponse(r cmdResult) {
 			t.phase = phaseNone
 			t.callingTool = ""
 			t.retryAttempt = 0
+			t.retryError = ""
+			t.pendingError = ""
+			t.aborting = false
 			t.thinkStarted = time.Time{}
 			t.requestStarted = time.Time{}
 			t.resetReplyTiming()
@@ -2019,8 +2050,13 @@ func (t *tui) onResponse(r cmdResult) {
 }
 
 func (t *tui) abort() {
+	t.aborting = true
+	t.abortNoted = false
 	t.statusOverride = "正在中止"
 	t.trace.note("abort", nil)
+	if t.client == nil {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -2028,25 +2064,109 @@ func (t *tui) abort() {
 	}()
 }
 
+func errorSummary(text, fallback string) string {
+	s := strings.Join(strings.Fields(text), " ")
+	if s == "" {
+		return fallback
+	}
+	if r := []rune(s); len(r) > 240 {
+		return string(r[:240]) + "（已截断）"
+	}
+	return s
+}
+
+func firstNonEmptyText(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (t *tui) addNote(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	if n := len(t.items); n > 0 && t.items[n-1].kind == itemNote && t.items[n-1].text == text {
+		return
+	}
+	t.items = append(t.items, item{kind: itemNote, text: text})
+}
+
+func (t *tui) addErrorNote(text, fallback string) {
+	t.addNote("错误：" + errorSummary(text, fallback))
+}
+
+func (t *tui) addAbortNote() {
+	if t.abortNoted {
+		return
+	}
+	t.abortNoted = true
+	t.addNote("已中止")
+}
+
+func (t *tui) noteRetrySuccess(attempt int) {
+	if attempt <= 0 || attempt == t.retryNoted {
+		return
+	}
+	t.retryNoted = attempt
+	t.addNote(fmt.Sprintf("已重试成功（第 %d 次）", attempt))
+}
+
+func (t *tui) progressAfterRetry() {
+	t.pendingError = ""
+}
+
 func (t *tui) onEvent(ev sweet.Record) {
 	t.trace.event(ev)
+	if ev.Type != "parse_error" {
+		t.parseErrorSeen = false
+	}
 	switch ev.Type {
 	case "agent_start":
 		t.busy = true
 		if t.phase == phaseSending || t.phase == phaseNone {
 			t.phase = phaseWaiting
 		}
+	case "parse_error":
+		if !t.parseErrorSeen {
+			t.addErrorNote("响应解析失败，已跳过无法识别的事件", "响应解析失败")
+			t.parseErrorSeen = true
+		}
+	case "extension_error":
+		t.addErrorNote("扩展运行失败："+firstNonEmptyText(ev.Error, "未知错误"), "扩展运行失败")
 	case "auto_retry_start":
 		if t.busy {
 			t.phase = phaseRetrying
+			t.callingTool = ""
 			t.retryAttempt = ev.Attempt
 			if t.retryAttempt <= 0 {
 				t.retryAttempt = 1
 			}
+			t.retryNoted = 0
+			t.retryError = firstNonEmptyText(ev.ErrorMessage, t.pendingError)
+			t.pendingError = ""
 		}
 	case "auto_retry_end":
-		if t.busy && t.phase == phaseRetrying {
-			t.phase = phaseWaiting
+		if t.busy {
+			attempt := ev.Attempt
+			if attempt <= 0 {
+				attempt = t.retryAttempt
+			}
+			if ev.Success {
+				t.noteRetrySuccess(attempt)
+			} else if t.aborting {
+				t.addAbortNote()
+			} else {
+				t.addErrorNote(firstNonEmptyText(ev.FinalError, t.retryError, t.pendingError), "模型请求重试失败")
+			}
+			t.retryAttempt = 0
+			t.retryError = ""
+			t.pendingError = ""
+			if t.phase == phaseRetrying {
+				t.phase = phaseWaiting
+			}
 		}
 	case "compaction_start":
 		t.startCompaction()
@@ -2057,6 +2177,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			Role string `json:"role"`
 		}
 		if json.Unmarshal(ev.Message, &msg) == nil && msg.Role == "assistant" {
+			t.progressAfterRetry()
 			t.streamIdx, t.thinkIdx = -1, -1
 			t.thinkText = ""
 			t.thinkingTokens = 0
@@ -2064,7 +2185,6 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.streaming = false
 			t.phase = phaseWaiting
 			t.callingTool = ""
-			t.retryAttempt = 0
 			if t.busy && t.requestStarted.IsZero() {
 				t.requestStarted = t.clockNow()
 			}
@@ -2102,13 +2222,13 @@ func (t *tui) onEvent(ev sweet.Record) {
 				t.streaming = false
 				t.phase = phaseThinking
 				t.callingTool = ""
-				t.retryAttempt = 0
+				t.progressAfterRetry()
 			case "thinking_delta":
 				if a.Delta != "" {
 					t.streaming = false
 					t.phase = phaseThinking
 					t.callingTool = ""
-					t.retryAttempt = 0
+					t.progressAfterRetry()
 					t.appendThinking(a.Delta)
 				}
 			case "thinking_end":
@@ -2121,19 +2241,19 @@ func (t *tui) onEvent(ev sweet.Record) {
 					t.streaming = true
 					t.phase = phaseAnswering
 					t.callingTool = ""
-					t.retryAttempt = 0
+					t.progressAfterRetry()
 					t.appendDelta(a.Delta)
 				}
 			case "toolcall_start":
 				t.phase = phaseCallingTool
 				t.callingTool = a.ToolName
-				t.retryAttempt = 0
+				t.progressAfterRetry()
 			case "toolcall_delta":
 				t.phase = phaseCallingTool
 				if a.ToolName != "" {
 					t.callingTool = a.ToolName
 				}
-				t.retryAttempt = 0
+				t.progressAfterRetry()
 			case "retry":
 				t.phase = phaseRetrying
 				t.callingTool = ""
@@ -2141,6 +2261,9 @@ func (t *tui) onEvent(ev sweet.Record) {
 				if t.retryAttempt <= 0 {
 					t.retryAttempt = 1
 				}
+				t.retryNoted = 0
+				t.retryError = a.Reason
+				t.pendingError = ""
 			}
 		}
 		// Streaming deltas carry zeroed usage. Only calibrate to a positive
@@ -2166,6 +2289,11 @@ func (t *tui) onEvent(ev sweet.Record) {
 			return
 		}
 		t.streaming = false
+		if msg.StopReason != "error" && msg.StopReason != "aborted" && t.retryAttempt > 0 {
+			t.noteRetrySuccess(t.retryAttempt)
+			t.retryAttempt = 0
+			t.retryError = ""
+		}
 		if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
 			t.tokens = msg.Usage.TotalTokens
 		}
@@ -2226,13 +2354,43 @@ func (t *tui) onEvent(ev sweet.Record) {
 			t.removeItem(idx)
 		}
 		t.streamIdx, t.thinkIdx = -1, -1
+		switch msg.StopReason {
+		case "aborted":
+			if t.aborting {
+				t.addAbortNote()
+			} else {
+				t.addNote("已中止")
+			}
+			t.pendingError = ""
+			t.retryAttempt = 0
+			t.retryError = ""
+		case "error":
+			if t.aborting {
+				t.addAbortNote()
+				t.pendingError = ""
+			} else {
+				// Pi emits the failed attempt's message_end before the retry
+				// decision, so hold it until settle or a final retry failure.
+				t.pendingError = errorSummary(msg.ErrorMessage, "模型返回错误")
+			}
+		case "length":
+			t.addNote("回答达到长度上限，可能不完整")
+			t.pendingError = ""
+		case "stop":
+			if strings.TrimSpace(text) == "" && !hasToolCall {
+				t.addNote("模型未返回内容")
+			}
+			t.pendingError = ""
+		case "toolUse", "tool_use", "toolCall", "tool_call", "":
+			t.pendingError = ""
+		default:
+			t.addNote("模型异常结束：" + errorSummary(msg.StopReason, "未知原因"))
+			t.pendingError = ""
+		}
 		if msg.StopReason == "stop" && !hasToolCall {
 			// The turn ended normally without a final checklist update; close
 			// out any stale pending items instead of leaving 0/4 on the badge.
 			t.completeChecklist()
-		}
-		if msg.StopReason == "error" && msg.ErrorMessage != "" {
-			t.items = append(t.items, item{kind: itemNote, text: "错误：" + msg.ErrorMessage})
 		}
 		if hasToolCall {
 			t.phase = phaseNextStep
@@ -2242,7 +2400,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.streaming = false
 		t.phase = phaseWaiting
 		t.callingTool = ""
-		t.retryAttempt = 0
+		t.progressAfterRetry()
 		if ev.ParentToolCallID != "" {
 			// Sweet exposes tools through codemode by default, so the checklist
 			// normally arrives as a nested call. Like the top-level form it
@@ -2369,6 +2527,13 @@ func (t *tui) onEvent(ev sweet.Record) {
 			_ = t.client.AnswerExtension(ev.ID, map[string]any{"cancelled": true})
 		}
 	case "agent_settled":
+		if t.pendingError != "" {
+			t.addErrorNote(t.pendingError, "模型返回错误")
+			t.pendingError = ""
+		}
+		if t.aborting {
+			t.addAbortNote()
+		}
 		reportGexiEvent("turn.end", t.lastAnswer, t.sessionID)
 		t.lastAnswer = ""
 		now := t.clockNow()
@@ -2408,6 +2573,12 @@ func (t *tui) onEvent(ev sweet.Record) {
 		t.phase = phaseNone
 		t.callingTool = ""
 		t.retryAttempt = 0
+		t.retryError = ""
+		t.retryNoted = 0
+		t.pendingError = ""
+		t.aborting = false
+		t.abortNoted = false
+		t.parseErrorSeen = false
 		t.thinkStarted = time.Time{}
 		t.requestStarted = time.Time{}
 		t.resetReplyTiming()
