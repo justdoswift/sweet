@@ -55,8 +55,8 @@ func loadSettingsFrom(path string) settings {
 }
 
 // refreshSettingsFile notices edits made outside this process, such as the
-// threshold changed from Gexi's Agent settings. A changed threshold also
-// checks whether the current context already meets it.
+// threshold changed from Gexi's Agent settings. The new threshold takes effect
+// before the next submitted prompt; no compaction starts in the background.
 func (t *tui) refreshSettingsFile() bool {
 	path, err := settingsPath()
 	if err != nil || path == "" {
@@ -67,7 +67,6 @@ func (t *tui) refreshSettingsFile() bool {
 		return false
 	}
 	t.autoCompactPercent = prefs.AutoCompactPercent
-	t.maybeAutoCompact()
 	return true
 }
 

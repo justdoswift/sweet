@@ -44,8 +44,9 @@ func (t *tui) startCompaction() {
 }
 
 // alreadyCompactedReason reports whether Pi rejected a compaction request only
-// because the session branch already ends in a compaction entry. The context
-// is already compacted, so this is a completed state rather than a failure.
+// because there is nothing left to compact: the session branch already ends in
+// a compaction entry, or the post-compaction context is too small. The context
+// needs no further compaction, so this is a completed state rather than a failure.
 func alreadyCompactedReason(reason string) bool {
 	detail := strings.TrimSpace(reason)
 	lower := strings.ToLower(detail)
@@ -55,7 +56,8 @@ func alreadyCompactedReason(reason string) bool {
 			break
 		}
 	}
-	return strings.EqualFold(detail, "already compacted")
+	lower = strings.ToLower(detail)
+	return lower == "already compacted" || strings.HasPrefix(lower, "nothing to compact")
 }
 
 // finishAlreadyCompacted closes a compaction request whose session is already
@@ -169,8 +171,8 @@ func (t *tui) shouldAutoCompact() bool {
 }
 
 // maybeAutoCompact starts automatic compaction when context usage has reached
-// the configured threshold. It is used after a settled turn and after changing
-// the threshold, as well as before sending a submitted prompt.
+// the threshold. Compaction runs only before sending the next submitted prompt,
+// never in the background after a turn settles.
 func (t *tui) maybeAutoCompact() bool {
 	if !t.shouldAutoCompact() {
 		return false
@@ -179,25 +181,9 @@ func (t *tui) maybeAutoCompact() bool {
 	return true
 }
 
-// maybeAutoCompactAfterTurn runs after a settled agent turn. An aborted turn
-// skips it so cancelling a request does not immediately start a background
-// compaction.
-func (t *tui) maybeAutoCompactAfterTurn(ev sweet.Record) bool {
-	if len(ev.Raw) > 0 {
-		var p struct {
-			Aborted bool `json:"aborted"`
-		}
-		if json.Unmarshal(ev.Raw, &p) == nil && p.Aborted {
-			return false
-		}
-	}
-	return t.maybeAutoCompact()
-}
-
-// requestAutoCompaction starts compaction either for a submitted prompt
-// already queued behind it or for a settled turn that reached the threshold.
-// compaction_start/end drive the loading state and drainQueued sends any
-// queued prompt only after a successful compaction.
+// requestAutoCompaction starts compaction for a submitted prompt already
+// queued behind it. compaction_start/end drive the loading state and
+// drainQueued sends any queued prompt only after a successful compaction.
 func (t *tui) requestAutoCompaction() {
 	if t.client == nil {
 		return

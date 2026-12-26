@@ -20,11 +20,19 @@ func TestAutoCompactThresholdRefreshesFromSettingsFile(t *testing.T) {
 	if tui.autoCompactPercent != 60 {
 		t.Fatalf("autoCompactPercent = %d, want 60", tui.autoCompactPercent)
 	}
-	if !tui.compacting {
-		t.Fatal("refresh should start compaction when usage already meets the new threshold")
+	if tui.compacting {
+		t.Fatal("refresh must not start a background compaction")
 	}
-	waitForCommandType(t, logPath, "compact")
+	if cmds := readFakeCommands(t, logPath); len(cmds) != 0 {
+		t.Fatalf("refresh sent commands: %+v", cmds)
+	}
 	if tui.refreshSettingsFile() {
 		t.Fatal("unchanged settings.json should not report a change")
 	}
+
+	submitPromptForTest(tui, "after refresh")
+	if !tui.compacting || len(tui.queued) != 1 || tui.queued[0].text != "after refresh" {
+		t.Fatalf("next prompt should compact before sending: compacting=%v queued=%+v", tui.compacting, tui.queued)
+	}
+	waitForCommandType(t, logPath, "compact")
 }

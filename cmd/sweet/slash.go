@@ -414,7 +414,6 @@ func (t *tui) runAutoCompactSlash(args string) {
 		return
 	}
 	t.addSlashNote(fmt.Sprintf("自动压缩阈值：%d%%", n))
-	t.maybeAutoCompact()
 }
 
 // runToolsSlash shows or hides the tool-call summary rows and saves the

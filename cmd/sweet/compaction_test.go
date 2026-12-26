@@ -102,6 +102,10 @@ func compactionAlreadyCompactedRecord() sweet.Record {
 	return sweet.Record{Type: "compaction_end", Raw: json.RawMessage(`{"type":"compaction_end","reason":"manual","aborted":false,"willRetry":false,"errorMessage":"Compaction failed: Already compacted"}`)}
 }
 
+func compactionNothingToCompactRecord() sweet.Record {
+	return sweet.Record{Type: "compaction_end", Raw: json.RawMessage(`{"type":"compaction_end","reason":"manual","aborted":false,"willRetry":false,"errorMessage":"Compaction failed: Nothing to compact (session too small)"}`)}
+}
+
 func compactionCancelRecord() sweet.Record {
 	return sweet.Record{Type: "compaction_end", Raw: json.RawMessage(`{"type":"compaction_end","reason":"manual","aborted":true,"willRetry":false,"errorMessage":"Request was aborted."}`)}
 }
@@ -639,6 +643,43 @@ func TestAlreadyCompactedIsBenignAndDrainsQueue(t *testing.T) {
 	}
 	if tui.compactionErr != "" {
 		t.Fatalf("already compacted response set error %q", tui.compactionErr)
+	}
+}
+
+func TestNothingToCompactIsBenignAndDrainsQueue(t *testing.T) {
+	client, logPath := newCompactionFakePi(t)
+	tui := newCompactionTUI(client)
+	tui.onEvent(compactionStartRecord())
+	submitPromptForTest(tui, "继续")
+	if len(tui.queued) != 1 {
+		t.Fatalf("queued before nothing-to-compact = %+v, want one", tui.queued)
+	}
+
+	tui.onEvent(compactionNothingToCompactRecord())
+	if tui.compacting || tui.compactionErr != "" || tui.compactionAborted {
+		t.Fatalf("nothing-to-compact state compacting=%v err=%q aborted=%v, want clean", tui.compacting, tui.compactionErr, tui.compactionAborted)
+	}
+	waitPromptResponse(t, tui, "prompt")
+	if len(tui.queued) != 0 {
+		t.Fatalf("queued after nothing-to-compact = %+v, want drained", tui.queued)
+	}
+	cmds := promptCommands(t, logPath)
+	if len(cmds) != 1 || cmds[0]["message"] != "继续" {
+		t.Fatalf("prompts after nothing-to-compact = %+v, want queued prompt sent", cmds)
+	}
+	if rows := boxRows(tui.frame()); strings.Contains(rows[tui.height], "压缩失败") {
+		t.Fatalf("nothing-to-compact footer = %q, must not stay in failure", rows[tui.height])
+	}
+	for _, it := range tui.items {
+		if it.kind == itemNote && strings.Contains(it.text, "压缩失败") {
+			t.Fatalf("nothing-to-compact left a failure note: %+v", tui.items)
+		}
+	}
+	if !alreadyCompactedReason("Compaction failed: Nothing to compact (session too small)") || !alreadyCompactedReason("Nothing to compact") || !alreadyCompactedReason("Already compacted") {
+		t.Fatalf("alreadyCompactedReason missed a nothing-to-compact message")
+	}
+	if alreadyCompactedReason("Compaction failed: summarizer unavailable") {
+		t.Fatalf("alreadyCompactedReason matched a real failure")
 	}
 }
 
