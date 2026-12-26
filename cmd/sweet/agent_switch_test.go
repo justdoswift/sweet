@@ -421,6 +421,57 @@ func TestSwitchAgentRuntimeExitRollsBack(t *testing.T) {
 	}
 }
 
+func TestStartAgentSwitchIsAsyncAndIgnoresCtrlC(t *testing.T) {
+	env := setupSwitchTestEnv(t)
+	orig := writeTestSession(t, filepath.Join(env.root, "src"), "async-switch",
+		`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-26T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"KEEP-ASYNC"}]}}`)
+	client, err := sweet.Start(sweet.Config{Pi: env.sweetPi, Args: []string{"--session", orig}, Dir: env.root, Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	// Delay sweet-go's first response so we can act while the switch is in flight.
+	slow := strings.Replace(fakeRuntimePiSrc, "for line in sys.stdin:", "import time\ntime.sleep(0.4)\nfor line in sys.stdin:", 1)
+	goPath := filepath.Join(env.home, ".local", "share", "sweet-go", "bin", "sweet-go")
+	if err := os.WriteFile(goPath, []byte(slow), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u := &tui{client: client, sessionFile: orig, sessionID: "async-switch", agentName: "sweet", responses: make(chan cmdResult, 4), model: "m"}
+	u.startAgentSwitch("sweet-go")
+	if u.agentSwitching != "sweet-go" {
+		t.Fatalf("agentSwitching = %q, want sweet-go", u.agentSwitching)
+	}
+	if got := u.status(); !strings.Contains(got, "正在切换到 sweet-go") {
+		t.Fatalf("status = %q, want switching status", got)
+	}
+	u.onKey(keyEvent{kind: keyCtrlC})
+	if u.quit {
+		t.Fatal("Ctrl+C during agent switch quit the TUI")
+	}
+	select {
+	case <-client.Done():
+		t.Fatal("old runtime was closed before the new runtime was ready")
+	default:
+	}
+	select {
+	case res := <-u.agentSwitchDone:
+		u.finishAgentSwitch(res)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for async switch")
+	}
+	if u.agentName != "sweet-go" || u.agentSwitching != "" || u.statusOverride != "" {
+		t.Fatalf("after switch agent=%q switching=%q status=%q", u.agentName, u.agentSwitching, u.statusOverride)
+	}
+	if note := lastNote(u); !strings.Contains(note, "已切换到 sweet-go") {
+		t.Fatalf("note = %q", note)
+	}
+	data, err := os.ReadFile(u.sessionFile)
+	if err != nil || !strings.Contains(string(data), "KEEP-ASYNC") {
+		t.Fatalf("shared session missing message: %q err=%v", data, err)
+	}
+	_ = u.client.Close()
+}
+
 func TestAgentSwitchCommandAndPicker(t *testing.T) {
 	u := &tui{slashCmds: append([]slashCommand(nil), builtinSlashCommands...), agentName: "sweet-bolt"}
 	found := false

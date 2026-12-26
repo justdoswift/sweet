@@ -224,21 +224,23 @@ type tui struct {
 	histIdx int
 	images  []sweet.Image // images copied into the input box
 
-	busy           bool
-	statusOverride string
-	streaming      bool
-	thinkStarted   time.Time // when the current response (user prompt) began; runs through tools until settled
-	now            func() time.Time
-	phase          tuiPhase
-	callingTool    string
-	retryAttempt   int
-	retryError     string
-	retryNoted     int
-	pendingError   string
-	aborting       bool
-	abortNoted     bool
-	parseErrorSeen bool
-	exitMessage    string
+	busy            bool
+	statusOverride  string
+	agentSwitching  string
+	agentSwitchDone chan agentSwitchResult
+	streaming       bool
+	thinkStarted    time.Time // when the current response (user prompt) began; runs through tools until settled
+	now             func() time.Time
+	phase           tuiPhase
+	callingTool     string
+	retryAttempt    int
+	retryError      string
+	retryNoted      int
+	pendingError    string
+	aborting        bool
+	abortNoted      bool
+	parseErrorSeen  bool
+	exitMessage     string
 
 	compacting          bool
 	compactionStarted   time.Time
@@ -448,9 +450,14 @@ func runTUI(client *sweet.Client) int {
 			}
 		case r := <-t.responses:
 			t.onResponse(r)
+		case res := <-t.agentSwitchDone:
+			t.finishAgentSwitch(res)
 		case <-winch:
 			t.size()
 		case <-interrupt:
+			if t.agentSwitching != "" {
+				continue
+			}
 			if t.busy || t.compacting {
 				t.abort()
 			} else {
@@ -915,6 +922,9 @@ func escapeKey(seq string) (keyKind, bool) {
 }
 
 func (t *tui) onKey(k keyEvent) {
+	if t.agentSwitching != "" {
+		return
+	}
 	if k.kind != keyMouse {
 		t.clearSelection()
 		t.clearCopiedNotice()

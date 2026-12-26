@@ -68,6 +68,10 @@ func normalizeAgentName(name string) string {
 // runAgentSwitchSlash opens the runtime picker, or switches directly when the
 // command names one of the runtimes.
 func (t *tui) runAgentSwitchSlash(args string) {
+	if t.agentSwitching != "" {
+		t.addSlashNote("正在切换到 " + t.agentSwitching + "…")
+		return
+	}
 	if t.busy || t.compacting {
 		t.addSlashNote("请等待当前回合结束后再切换 Agent")
 		return
@@ -95,7 +99,7 @@ func (t *tui) runAgentSwitchSlash(args string) {
 		t.addSlashNote("用法：/agent-switch [sweet|sweet-go|sweet-bolt|sweet-pig]")
 		return
 	}
-	t.switchAgent(name)
+	t.startAgentSwitch(name)
 }
 
 func (t *tui) onAgentPickerKey(k keyEvent) {
@@ -119,7 +123,7 @@ func (t *tui) onAgentPickerKey(k keyEvent) {
 			ix = 0
 		}
 		p.open = false
-		t.switchAgent(agentChoices[ix].Name)
+		t.startAgentSwitch(agentChoices[ix].Name)
 	case keyEsc, keyCtrlC:
 		p.open = false
 	}
@@ -149,7 +153,7 @@ func (t *tui) onAgentPickerMouse(k keyEvent) bool {
 		if idx, ok := t.agentPicker.hits[k.y]; ok && idx >= 0 && idx < len(agentChoices) {
 			t.agentPicker.cursor = idx
 			t.agentPicker.open = false
-			t.switchAgent(agentChoices[idx].Name)
+			t.startAgentSwitch(agentChoices[idx].Name)
 		}
 	}
 	return true
@@ -540,91 +544,153 @@ func (t *tui) startAgentRuntime(name, sessionFile, sessionID string) (*sweet.Cli
 	})
 }
 
-// switchAgent moves the running conversation onto another runtime. The
-// conversation is first placed in the shared session area, then the old Pi
-// process is closed and the new runtime opens the very same session file with
-// --session, so no messages are lost and later switches keep appending there.
-func (t *tui) switchAgent(name string) bool {
+// agentSwitchJob captures one requested runtime switch. Preparing a job may
+// snapshot the session; running it starts and probes the new runtime without
+// touching the old one; committing swaps the live client only after success.
+type agentSwitchJob struct {
+	name       string
+	oldName    string
+	sharedFile string
+	sessionID  string
+	spec       runtimeSpec
+}
+
+type agentSwitchResult struct {
+	job    *agentSwitchJob
+	client *sweet.Client
+	state  runtimeState
+	err    error
+}
+
+func (t *tui) prepareAgentSwitch(name string) (*agentSwitchJob, bool) {
 	name = normalizeAgentName(name)
 	if name == "" {
 		t.addSlashNote("用法：/agent-switch [sweet|sweet-go|sweet-bolt|sweet-pig]")
-		return false
+		return nil, false
+	}
+	if t.agentSwitching != "" {
+		t.addSlashNote("正在切换到 " + t.agentSwitching + "…")
+		return nil, false
 	}
 	current := t.agentDisplayName()
 	if name == current {
 		t.addSlashNote("已在使用 " + name)
-		return false
+		return nil, false
 	}
 	if t.busy || t.compacting {
 		t.addSlashNote("请等待当前回合结束后再切换 Agent")
-		return false
+		return nil, false
 	}
 	sharedFile, err := ensureSharedSession(t.sessionFile, t.sessionID)
 	if err != nil {
 		t.addSlashNote("切换失败：" + err.Error())
-		return false
+		return nil, false
 	}
 	spec, err := runtimeSpecFor(name, sharedFile, t.sessionID)
 	if err != nil {
 		t.addSlashNote("切换失败：" + err.Error())
+		return nil, false
+	}
+	return &agentSwitchJob{
+		name:       name,
+		oldName:    current,
+		sharedFile: sharedFile,
+		sessionID:  t.sessionID,
+		spec:       spec,
+	}, true
+}
+
+func runAgentSwitch(job *agentSwitchJob) agentSwitchResult {
+	res := agentSwitchResult{job: job}
+	client, err := sweet.Start(sweet.Config{
+		Pi:            job.spec.Pi,
+		Args:          job.spec.Args,
+		Dir:           job.spec.Dir,
+		Env:           job.spec.Env,
+		KeepRawStream: os.Getenv("SWEET_TRACE_STREAM") == "full",
+	})
+	if err != nil {
+		res.err = err
+		return res
+	}
+	state, err := readRuntimeState(client, agentRuntimeProbeTimeout)
+	if err != nil {
+		_ = client.Close()
+		res.err = err
+		return res
+	}
+	res.client = client
+	res.state = state
+	return res
+}
+
+func (t *tui) commitAgentSwitch(res agentSwitchResult) bool {
+	if res.err != nil {
+		t.addSlashNote("切换失败：" + res.err.Error())
+		return false
+	}
+	job := res.job
+	if job == nil || res.client == nil {
+		t.addSlashNote("切换失败：运行时未启动")
 		return false
 	}
 	old := t.client
-	oldName := current
-	if old != nil {
-		_ = old.Close()
-	}
-	client, err := sweet.Start(sweet.Config{
-		Pi:            spec.Pi,
-		Args:          spec.Args,
-		Dir:           spec.Dir,
-		Env:           spec.Env,
-		KeepRawStream: os.Getenv("SWEET_TRACE_STREAM") == "full",
-	})
-	var state runtimeState
-	if err == nil {
-		state, err = readRuntimeState(client, agentRuntimeProbeTimeout)
-		if err != nil {
-			_ = client.Close()
-		}
-	}
-	if err != nil {
-		// The new runtime failed to start or never became ready (for example
-		// pig's extension build failed): bring the previous runtime back and
-		// keep the TUI alive instead of committing a dead client.
-		reason := err.Error()
-		restored, rerr := t.startAgentRuntime(oldName, sharedFile, t.sessionID)
-		if rerr != nil {
-			reason += "；恢复 " + oldName + " 失败：" + rerr.Error()
-		} else if rst, perr := readRuntimeState(restored, agentRuntimeProbeTimeout); perr != nil {
-			_ = restored.Close()
-			reason += "；恢复 " + oldName + " 失败：" + perr.Error()
-		} else {
-			t.client = restored
-			t.sessionFile = sharedFile
-			t.agentName = oldName
-			currentAgentOverride = oldName
-			t.applyRuntimeState(rst)
-			t.loadSlashCommands()
-		}
-		t.addSlashNote("切换失败：" + reason)
-		return false
-	}
-	t.client = client
-	t.sessionFile = sharedFile
-	t.agentName = name
-	currentAgentOverride = name
+	t.client = res.client
+	t.sessionFile = job.sharedFile
+	t.agentName = job.name
+	currentAgentOverride = job.name
 	t.resetAfterAgentSwitch()
-	t.applyRuntimeState(state)
+	t.applyRuntimeState(res.state)
 	t.loadSlashCommands()
 	if t.trace != nil {
 		t.trace.note("agent_changed", map[string]any{
-			"agent":        name,
-			"session_file": sharedFile,
+			"agent":        job.name,
+			"session_file": job.sharedFile,
 		})
 	}
-	t.addSlashNote("已切换到 " + name)
+	t.addSlashNote("已切换到 " + job.name)
+	if old != nil {
+		go func(c *sweet.Client) { _ = c.Close() }(old)
+	}
 	return true
+}
+
+// switchAgent performs a switch synchronously (used by tests and callers that
+// do not run the TUI event loop). The TUI itself uses startAgentSwitch so the
+// interface stays responsive while a runtime starts.
+func (t *tui) switchAgent(name string) bool {
+	job, ok := t.prepareAgentSwitch(name)
+	if !ok {
+		return false
+	}
+	return t.commitAgentSwitch(runAgentSwitch(job))
+}
+
+func (t *tui) startAgentSwitch(name string) {
+	job, ok := t.prepareAgentSwitch(name)
+	if !ok {
+		return
+	}
+	if t.agentSwitchDone == nil {
+		t.agentSwitchDone = make(chan agentSwitchResult, 1)
+	}
+	t.agentSwitching = job.name
+	t.statusOverride = "正在切换到 " + job.name + "…"
+	go func() {
+		t.agentSwitchDone <- runAgentSwitch(job)
+	}()
+}
+
+func (t *tui) finishAgentSwitch(res agentSwitchResult) {
+	name := t.agentSwitching
+	if res.job != nil {
+		name = res.job.name
+	}
+	t.agentSwitching = ""
+	if name != "" && t.statusOverride == "正在切换到 "+name+"…" {
+		t.statusOverride = ""
+	}
+	t.commitAgentSwitch(res)
 }
 
 // resetAfterAgentSwitch clears per-process run state while keeping the
