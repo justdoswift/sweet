@@ -10,6 +10,7 @@ Sweet 是独立于 Gexi 的终端 coding agent，版本、发布、更新都只�
 - 提交 `Release x.y.z` 后运行 `scripts/release.sh --upload`，会上传 tar.gz、install.sh、SHA256SUMS、update manifest 并创建 `vx.y.z` 的 draft release。核对 `gh release view vx.y.z -R justdoswift/sweet` 的资产齐全、正文只有当前版本这一节后，再执行 `gh release edit vx.y.z -R justdoswift/sweet --draft=false` 转正式发布。
 - Sweet 的更新通道是 `justdoswift/sweet` 的 Releases；`sweet update` 从 latest manifest 下载、核对 size 和 sha256 后原子切换版本。不要改回从 Gexi 的 release 下载。
 - 发布窗口：不自动发布，用户明确同意后才 upload 或把 draft 转正式。
+- 用户说「发布」时，默认提交改动、push 到远程并合回 main 分支，再执行 release 上传与转正式。
 
 ## 开发与测试
 
