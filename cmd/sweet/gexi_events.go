@@ -58,10 +58,18 @@ func callGexiRPC(method string, params map[string]any) error {
 	return nil
 }
 
+// currentAgentOverride records a runtime selected inside the TUI with
+// /agent-switch, since the process arguments still name the runtime Sweet
+// started on.
+var currentAgentOverride string
+
 // sweetAgentName is how this Sweet process names itself to Gexi. The
 // sweet-pig and sweet-go runtimes launch the same sweet binary with --pi
 // pointing at their own runtime, so the binary alone cannot tell them apart.
 func sweetAgentName() string {
+	if currentAgentOverride != "" {
+		return currentAgentOverride
+	}
 	if name := sweetAgentNameForArgs(os.Args); name != "sweet" {
 		return name
 	}

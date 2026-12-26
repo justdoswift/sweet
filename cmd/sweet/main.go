@@ -20,6 +20,10 @@ import (
 	"github.com/justdoswift/sweet/sweet"
 )
 
+// launchDir is the --cwd flag Sweet was started with, kept so an in-process
+// /agent-switch launches the next runtime in the same working directory.
+var launchDir string
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -42,6 +46,7 @@ func main() {
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
+	launchDir = *dir
 	if *version {
 		fmt.Println("sweet " + sweet.Version)
 		return
@@ -124,9 +129,12 @@ func printResumeHint(client *sweet.Client) {
 	if json.Unmarshal(resp.Data, &state) != nil {
 		return
 	}
-	arg := strings.TrimSpace(state.SessionID)
+	// Prefer the session file path: /agent-switch keeps shared sessions in
+	// the common area outside any runtime's own store, and every runtime
+	// opens an absolute --session path.
+	arg := strings.TrimSpace(state.SessionFile)
 	if arg == "" {
-		arg = strings.TrimSpace(state.SessionFile)
+		arg = strings.TrimSpace(state.SessionID)
 	}
 	if arg == "" {
 		return

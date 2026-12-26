@@ -31,6 +31,13 @@ func InstallHarness() ([]string, error) {
 		}
 		dir = filepath.Join(base, "sweet", "harness")
 	}
+	return InstallHarnessAt(dir)
+}
+
+// InstallHarnessAt writes the embedded harness extensions into dir, which is
+// the harness root (the extensions folder is created beneath it). It returns
+// the extension paths in a stable order.
+func InstallHarnessAt(dir string) ([]string, error) {
 	dir = filepath.Join(dir, "extensions")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -84,6 +91,21 @@ func HarnessArgs() []string {
 	if err != nil {
 		return nil
 	}
+	return harnessArgsFor(paths)
+}
+
+// HarnessArgsAt is HarnessArgs for a harness rooted at dir, so switching to a
+// runtime with its own harness directory installs it there without touching
+// the process's default harness folder.
+func HarnessArgsAt(dir string) []string {
+	paths, err := InstallHarnessAt(dir)
+	if err != nil {
+		return nil
+	}
+	return harnessArgsFor(paths)
+}
+
+func harnessArgsFor(paths []string) []string {
 	args := make([]string, 0, len(paths)*2)
 	for _, path := range paths {
 		args = append(args, "-e", path)

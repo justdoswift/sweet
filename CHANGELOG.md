@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.71
+- 新增 `/agent-switch`，可在 sweet、sweet-go、sweet-bolt、sweet-pig 之间平滑切换，聊天消息通过公共会话区域保留不丢。
+- 输入框底部左下角显示当前使用的 agent 标识。
+
 ## 0.0.70
 - 重新打开做过压缩的会话时，向上滑动可以翻到压缩前的完整聊天记录。
 - 退出时输出的恢复命令会按实际运行的 sweet / sweet-pig / sweet-go / sweet-bolt 给出。

@@ -317,6 +317,10 @@ type tui struct {
 	modelHit struct{ row, x1, x2 int }
 	picker   modelPicker
 
+	// Active runtime label (bottom-left badge) and the /agent-switch picker.
+	agentName   string
+	agentPicker agentPicker
+
 	// /tree and /fork picker, and the result of navigating the session
 	// tree through the hidden Pi extension command.
 	sessionPicker sessionPicker
@@ -377,7 +381,7 @@ func runTUI(client *sweet.Client) int {
 	}
 	defer term.Restore(fd, oldState)
 
-	t := &tui{client: client, model: "pi", streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
+	t := &tui{client: client, model: "pi", agentName: sweetAgentName(), streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
 	t.theme = loadThemeColors()
 	t.themeFile = strings.TrimSpace(os.Getenv("GEXI_THEME_FILE"))
 	prefs := loadSettings()
@@ -437,7 +441,7 @@ func runTUI(client *sweet.Client) int {
 				break
 			}
 			t.onKey(k)
-		case ev := <-client.Events():
+		case ev := <-t.client.Events():
 			t.onEvent(ev)
 			if ev.Type == "message_update" || ev.Type == "tool_execution_update" {
 				immediate = false
@@ -466,9 +470,9 @@ func runTUI(client *sweet.Client) int {
 			} else if !t.compacting && !themeChanged && !settingsChanged {
 				continue
 			}
-		case <-client.Done():
+		case <-t.client.Done():
 			if !t.quit {
-				reason := errorSummary(client.StderrText(), "模型运行时已退出")
+				reason := errorSummary(t.client.StderrText(), "模型运行时已退出")
 				t.exitMessage = "连接已断开：" + reason
 			}
 			t.quit = true
@@ -914,6 +918,10 @@ func (t *tui) onKey(k keyEvent) {
 	if k.kind != keyMouse {
 		t.clearSelection()
 		t.clearCopiedNotice()
+	}
+	if t.agentPicker.open && k.kind != keyMouse {
+		t.onAgentPickerKey(k)
+		return
 	}
 	if t.sessionPicker.open && k.kind != keyMouse {
 		t.onSessionPickerKey(k)
@@ -1546,6 +1554,9 @@ func (t *tui) chooseModel() {
 // painted screen. Releasing a drag copies the selected text immediately, as
 // Amp does; a plain click still toggles tools or opens the model picker.
 func (t *tui) onMouse(k keyEvent) {
+	if t.onAgentPickerMouse(k) {
+		return
+	}
 	if t.onSessionPickerMouse(k) {
 		return
 	}
@@ -3234,6 +3245,9 @@ func (t *tui) buildFrame() *frameOutput {
 	boxTop := queueTop - 1
 	contentBottom := boxTop - 1 - contentGapY
 	panel := t.pickerLines(contentW)
+	if t.agentPicker.open {
+		panel = t.agentPickerLines(contentW)
+	}
 	if t.statsOpen {
 		panel = t.statsLines(contentW)
 	}
@@ -3349,6 +3363,8 @@ func (t *tui) buildFrame() *frameOutput {
 	t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = 0, 0, 0
 	t.checklistHit.row, t.checklistHit.x1, t.checklistHit.x2 = 0, 0, 0
 	t.subagentStatusHit.row, t.subagentStatusHit.x1, t.subagentStatusHit.x2 = 0, 0, 0
+	t.agentPicker.top, t.agentPicker.bottom = 0, 0
+	t.agentPicker.hits = map[int]int{}
 
 	t.pickerModelRows = map[int]int{}
 	t.pickerEffortRow = 0
@@ -3382,6 +3398,13 @@ func (t *tui) buildFrame() *frameOutput {
 			t.sessionPicker.hits = map[int]int{}
 			for rel, idx := range t.sessionPicker.hitRel {
 				t.sessionPicker.hits[panelTop+rel] = idx
+			}
+		}
+		if t.agentPicker.open {
+			t.agentPicker.top, t.agentPicker.bottom = panelTop, panelTop+panelH-1
+			t.agentPicker.hits = map[int]int{}
+			for rel, idx := range t.agentPicker.hitRel {
+				t.agentPicker.hits[panelTop+rel] = idx
 			}
 		}
 		for rel, idx := range t.picker.hitModels {

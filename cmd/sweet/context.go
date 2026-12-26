@@ -102,6 +102,53 @@ func (t *tui) composerBottomLine(contentW int) sweet.Line {
 		}
 	}
 	labelW := spansWidth(spans)
+	badge := strings.TrimSpace(t.agentDisplayName())
+	badgeW := sweet.DisplayWidth(badge)
+	if labelW > 0 && badge != "" {
+		// Embed the active agent at the bottom-left, opposite the context
+		// and speed status on the right. On narrow screens use a tighter
+		// layout, and if both still do not fit keep the status label (the
+		// composer's progress/context state takes priority over the badge).
+		if contentW >= badgeW+labelW+9 {
+			dashes := contentW - badgeW - labelW - 8
+			line := sweet.Line{{Text: "╰", Style: "2"}, {Text: "─ ", Style: "2"}, {Text: badge, Style: "1"}, {Text: " "}}
+			if dashes > 0 {
+				line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+			}
+			line = append(line, sweet.Span{Text: " "})
+			line = append(line, spans...)
+			line = append(line,
+				sweet.Span{Text: " "},
+				sweet.Span{Text: "─", Style: "2"},
+				sweet.Span{Text: "╯", Style: "2"},
+			)
+			return line
+		}
+		if contentW >= badgeW+labelW+6 {
+			dashes := contentW - badgeW - labelW - 6
+			line := sweet.Line{{Text: "╰", Style: "2"}, {Text: badge, Style: "1"}, {Text: " "}}
+			if dashes > 0 {
+				line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+			}
+			line = append(line, sweet.Span{Text: " "})
+			line = append(line, spans...)
+			line = append(line,
+				sweet.Span{Text: " "},
+				sweet.Span{Text: "─", Style: "2"},
+				sweet.Span{Text: "╯", Style: "2"},
+			)
+			return line
+		}
+	}
+	if labelW == 0 && badge != "" && contentW >= badgeW+6 {
+		n := contentW - badgeW - 6
+		line := sweet.Line{{Text: "╰", Style: "2"}, {Text: "─ ", Style: "2"}, {Text: badge, Style: "1"}, {Text: " "}}
+		if n > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat("─", n), Style: "2"})
+		}
+		line = append(line, sweet.Span{Text: "─", Style: "2"}, sweet.Span{Text: "╯", Style: "2"})
+		return line
+	}
 	if labelW == 0 || contentW < labelW+6 {
 		n := contentW - 2
 		if n < 0 {

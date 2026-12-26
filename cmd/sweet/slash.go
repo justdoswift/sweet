@@ -38,6 +38,7 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "copy", Description: "复制最后一条回复", Builtin: true},
 	{Name: "name", Description: "设置会话显示名称", ArgHint: "<name>", Builtin: true},
 	{Name: "switch", Description: "把当前会话换到另一种载体", ArgHint: "[app|cli]", Builtin: true},
+	{Name: "agent-switch", Description: "切换不同的 Agent 运行时", ArgHint: "[名称]", Builtin: true},
 	{Name: "export", Description: "将会话导出为 HTML", ArgHint: "[path]", Builtin: true},
 	{Name: "help", Description: "列出可用命令", Builtin: true},
 	{Name: "hotkeys", Description: "查看键盘快捷键", Builtin: true},
@@ -336,6 +337,8 @@ func (t *tui) runBuiltinSlash(name, args string) {
 		t.addSlashNote("按键：Ctrl+P 模型 · Ctrl+T 统计 · Ctrl+O 工具 · Ctrl+V 粘贴图片 · Ctrl+C 中止 · Ctrl+D 退出 · /tools 显示或隐藏工具调用")
 	case "switch":
 		t.runSwitchSlash(args)
+	case "agent-switch":
+		t.runAgentSwitchSlash(args)
 	case "quit":
 		t.quit = true
 	default:
