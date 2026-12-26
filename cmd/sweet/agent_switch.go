@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -376,6 +377,34 @@ func ensureSharedSession(sessionFile, sessionID string) (string, error) {
 	return dest, nil
 }
 
+func envValue(env []string, key string) string {
+	prefix := key + "="
+	for i := len(env) - 1; i >= 0; i-- {
+		if strings.HasPrefix(env[i], prefix) {
+			return env[i][len(prefix):]
+		}
+	}
+	return ""
+}
+
+// cachedGoToolchainBin finds a newer Go toolchain already unpacked in the
+// module cache, so pig's startup extension build does not fall back to an old
+// system go when its launcher forces GOTOOLCHAIN=local.
+func cachedGoToolchainBin() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	matches, _ := filepath.Glob(filepath.Join(home, "go", "pkg", "mod", "golang.org", "toolchain@v*", "bin"))
+	sort.Strings(matches)
+	for i := len(matches) - 1; i >= 0; i-- {
+		if executableAvailable(filepath.Join(matches[i], "go")) {
+			return matches[i]
+		}
+	}
+	return ""
+}
+
 func runtimeHome(envKey, dirName string) string {
 	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
 		if strings.HasPrefix(v, "~/") {
@@ -466,6 +495,18 @@ func runtimeSpecFor(name, sessionFile, sessionID string) (runtimeSpec, error) {
 		}
 	case "sweet-bolt":
 		env = withEnv(env, "SWEET_HARNESS_DIR", harnessDir)
+	case "sweet-pig":
+		// pig-sweet's launcher defaults GOTOOLCHAIN=local, but pig compiles its
+		// extensions at startup and their go.mod requires a newer Go. Let Go
+		// pick the toolchain, and put an already-cached one first when present.
+		env = withEnv(env, "GOTOOLCHAIN", "auto")
+		if bin := cachedGoToolchainBin(); bin != "" {
+			pathValue := envValue(env, "PATH")
+			if pathValue != "" {
+				bin += string(os.PathListSeparator) + pathValue
+			}
+			env = withEnv(env, "PATH", bin)
+		}
 	}
 	var args []string
 	if !noHarness {
@@ -529,6 +570,7 @@ func (t *tui) switchAgent(name string) bool {
 		return false
 	}
 	old := t.client
+	oldName := current
 	if old != nil {
 		_ = old.Close()
 	}
@@ -539,16 +581,33 @@ func (t *tui) switchAgent(name string) bool {
 		Env:           spec.Env,
 		KeepRawStream: os.Getenv("SWEET_TRACE_STREAM") == "full",
 	})
+	var state runtimeState
+	if err == nil {
+		state, err = readRuntimeState(client, agentRuntimeProbeTimeout)
+		if err != nil {
+			_ = client.Close()
+		}
+	}
 	if err != nil {
-		// Roll back to the previous runtime so the session stays usable.
-		if restored, rerr := t.startAgentRuntime(current, sharedFile, t.sessionID); rerr == nil {
+		// The new runtime failed to start or never became ready (for example
+		// pig's extension build failed): bring the previous runtime back and
+		// keep the TUI alive instead of committing a dead client.
+		reason := err.Error()
+		restored, rerr := t.startAgentRuntime(oldName, sharedFile, t.sessionID)
+		if rerr != nil {
+			reason += "；恢复 " + oldName + " 失败：" + rerr.Error()
+		} else if rst, perr := readRuntimeState(restored, agentRuntimeProbeTimeout); perr != nil {
+			_ = restored.Close()
+			reason += "；恢复 " + oldName + " 失败：" + perr.Error()
+		} else {
 			t.client = restored
 			t.sessionFile = sharedFile
-			t.agentName = current
-			currentAgentOverride = current
-			t.refreshAgentState()
+			t.agentName = oldName
+			currentAgentOverride = oldName
+			t.applyRuntimeState(rst)
+			t.loadSlashCommands()
 		}
-		t.addSlashNote("切换失败：" + err.Error())
+		t.addSlashNote("切换失败：" + reason)
 		return false
 	}
 	t.client = client
@@ -556,7 +615,8 @@ func (t *tui) switchAgent(name string) bool {
 	t.agentName = name
 	currentAgentOverride = name
 	t.resetAfterAgentSwitch()
-	t.refreshAgentState()
+	t.applyRuntimeState(state)
+	t.loadSlashCommands()
 	if t.trace != nil {
 		t.trace.note("agent_changed", map[string]any{
 			"agent":        name,
@@ -591,46 +651,78 @@ func (t *tui) resetAfterAgentSwitch() {
 	t.queued = nil
 }
 
+type runtimeState struct {
+	Model *struct {
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		Provider      string `json:"provider"`
+		ContextWindow int    `json:"contextWindow"`
+	} `json:"model"`
+	ThinkingLevel string `json:"thinkingLevel"`
+	SessionFile   string `json:"sessionFile"`
+	SessionID     string `json:"sessionId"`
+}
+
+const agentRuntimeProbeTimeout = 60 * time.Second
+
+// readRuntimeState asks a freshly started runtime for its session state. A
+// runtime that exits during startup (for example because an extension build
+// failed) returns its stderr as the error instead of being treated as live.
+func readRuntimeState(client *sweet.Client, timeout time.Duration) (runtimeState, error) {
+	var state runtimeState
+	if client == nil {
+		return state, fmt.Errorf("运行时未启动")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	resp, err := client.Call(ctx, map[string]any{"type": "get_state"})
+	if err != nil {
+		if reason := strings.TrimSpace(client.StderrText()); reason != "" {
+			return state, fmt.Errorf("%s", errorSummary(reason, err.Error()))
+		}
+		return state, err
+	}
+	if !resp.Success {
+		if resp.Error != "" {
+			return state, fmt.Errorf("%s", resp.Error)
+		}
+		return state, fmt.Errorf("运行时未返回会话状态")
+	}
+	if err := json.Unmarshal(resp.Data, &state); err != nil {
+		return state, fmt.Errorf("无法解析运行时状态：%w", err)
+	}
+	return state, nil
+}
+
+func (t *tui) applyRuntimeState(state runtimeState) {
+	if state.Model != nil {
+		t.modelID, t.modelProvider = state.Model.ID, state.Model.Provider
+		if state.Model.ContextWindow > 0 {
+			t.contextWindow = state.Model.ContextWindow
+		}
+		if state.Model.Name != "" {
+			t.model = state.Model.Name
+		} else if state.Model.ID != "" {
+			t.model = state.Model.ID
+		}
+	}
+	t.thinking = state.ThinkingLevel
+	if state.SessionID != "" {
+		t.sessionID = state.SessionID
+	}
+	if state.SessionFile != "" {
+		t.sessionFile = state.SessionFile
+	}
+}
+
 // refreshAgentState reads the new runtime's live state and command list
 // without replaying history into the transcript (which is already shown).
 func (t *tui) refreshAgentState() {
 	if t.client == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_state"}); err == nil && resp.Success {
-		var state struct {
-			Model *struct {
-				ID            string `json:"id"`
-				Name          string `json:"name"`
-				Provider      string `json:"provider"`
-				ContextWindow int    `json:"contextWindow"`
-			} `json:"model"`
-			ThinkingLevel string `json:"thinkingLevel"`
-			SessionFile   string `json:"sessionFile"`
-			SessionID     string `json:"sessionId"`
-		}
-		if json.Unmarshal(resp.Data, &state) == nil {
-			if state.Model != nil {
-				t.modelID, t.modelProvider = state.Model.ID, state.Model.Provider
-				if state.Model.ContextWindow > 0 {
-					t.contextWindow = state.Model.ContextWindow
-				}
-				if state.Model.Name != "" {
-					t.model = state.Model.Name
-				} else if state.Model.ID != "" {
-					t.model = state.Model.ID
-				}
-			}
-			t.thinking = state.ThinkingLevel
-			if state.SessionID != "" {
-				t.sessionID = state.SessionID
-			}
-			if state.SessionFile != "" {
-				t.sessionFile = state.SessionFile
-			}
-		}
+	if state, err := readRuntimeState(t.client, 5*time.Second); err == nil {
+		t.applyRuntimeState(state)
 	}
 	t.loadSlashCommands()
 }

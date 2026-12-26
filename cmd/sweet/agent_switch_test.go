@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ entry = {
     "exe": sys.argv[0],
     "argv": args,
     "SWEET_HARNESS_DIR": os.environ.get("SWEET_HARNESS_DIR", ""),
+    "GOTOOLCHAIN": os.environ.get("GOTOOLCHAIN", ""),
 }
 if log:
     with open(log, "a", encoding="utf-8") as f:
@@ -238,10 +240,31 @@ func TestSwitchAgentKeepsMessagesInSharedSession(t *testing.T) {
 		agentName: "sweet", responses: make(chan cmdResult, 4),
 		model: "pi", toolStarts: map[string]time.Time{},
 	}
+	if !u.switchAgent("sweet-go") {
+		t.Fatalf("switch to sweet-go failed: %+v", u.items)
+	}
+	if u.agentName != "sweet-go" {
+		t.Fatalf("agent name = %q, want sweet-go", u.agentName)
+	}
+	sharedFile := u.sessionFile
+	if !inSharedSessions(sharedFile) {
+		t.Fatalf("session file %q not in shared area", sharedFile)
+	}
+	goLog := lastLogFor(t, env.logPath, filepath.Join("sweet-go", "bin", "sweet-go"))
+	goArgv := argvStrings(goLog)
+	if !containsPair(goArgv, "--session", sharedFile) {
+		t.Fatalf("sweet-go argv = %v, want --session %s", goArgv, sharedFile)
+	}
+	if containsString(goArgv, "-e") {
+		t.Fatalf("sweet-go argv should not load harness args: %v", goArgv)
+	}
+	if h, _ := goLog["SWEET_HARNESS_DIR"].(string); h != "" {
+		t.Fatalf("sweet-go SWEET_HARNESS_DIR = %q, want empty", h)
+	}
+
 	if !u.switchAgent("sweet-bolt") {
 		t.Fatalf("switch to sweet-bolt failed: %+v", u.items)
 	}
-	sharedFile := u.sessionFile
 	if !inSharedSessions(sharedFile) {
 		t.Fatalf("session file %q not in shared area", sharedFile)
 	}
@@ -288,6 +311,9 @@ func TestSwitchAgentKeepsMessagesInSharedSession(t *testing.T) {
 	}
 	if containsString(pigArgv, "-e") {
 		t.Fatalf("sweet-pig argv should not load harness args: %v", pigArgv)
+	}
+	if g, _ := pigLog["GOTOOLCHAIN"].(string); g != "auto" {
+		t.Fatalf("sweet-pig GOTOOLCHAIN = %q, want auto", g)
 	}
 	got, _ = os.ReadFile(sharedFile)
 	if !strings.Contains(string(got), "KEEP-ME") || !strings.Contains(string(got), "BOLT-ADDED") {
@@ -359,6 +385,40 @@ func TestSwitchAgentMissingRuntimeKeepsCurrentClient(t *testing.T) {
 		t.Fatalf("note = %q", note)
 	}
 	_ = client.Close()
+}
+
+func TestSwitchAgentRuntimeExitRollsBack(t *testing.T) {
+	env := setupSwitchTestEnv(t)
+	orig := writeTestSession(t, filepath.Join(env.root, "src"), "rollback",
+		`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-26T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"KEEP"}]}}`)
+	client, err := sweet.Start(sweet.Config{Pi: env.sweetPi, Args: []string{"--session", orig}, Dir: env.root, Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &tui{client: client, sessionFile: orig, sessionID: "rollback", agentName: "sweet", responses: make(chan cmdResult, 4), model: "m"}
+	bail := filepath.Join(env.home, ".local", "share", "sweet-go", "bin", "sweet-go")
+	if err := os.WriteFile(bail, []byte("#!/bin/sh\necho 'boom: runtime failed to start' >&2\nsleep 0.1\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if u.switchAgent("sweet-go") {
+		t.Fatal("switch succeeded although the new runtime exited during startup")
+	}
+	if u.agentName != "sweet" {
+		t.Fatalf("agentName after failed switch = %q, want sweet", u.agentName)
+	}
+	if note := lastNote(u); !strings.Contains(note, "切换失败") || !strings.Contains(note, "boom") {
+		t.Fatalf("note = %q, want failure with runtime stderr", note)
+	}
+	if u.client == nil {
+		t.Fatal("no runtime left after rollback")
+	}
+	defer u.client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	resp, err := u.client.Call(ctx, map[string]any{"type": "get_state"})
+	cancel()
+	if err != nil || !resp.Success {
+		t.Fatalf("rollback runtime did not answer get_state: err=%v success=%v", err, resp.Success)
+	}
 }
 
 func TestAgentSwitchCommandAndPicker(t *testing.T) {
