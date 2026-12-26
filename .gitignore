@@ -2,3 +2,8 @@ build/
 dist/
 *.log
 .DS_Store
+.oil-ui/
+eval/
+jobs/
+jobs-rs/
+ui/
