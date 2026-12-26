@@ -525,6 +525,11 @@ func runtimeSpecFor(name, sessionFile, sessionID string) (runtimeSpec, error) {
 	} else if sessionID != "" {
 		args = append(args, "--session", sessionID)
 	}
+	if name == "sweet-bolt" && !noHarness {
+		orig := spec.Pi
+		sweet.MaybeStartSweetBoltPrebuild(orig)
+		spec.Pi = sweet.ResolveSweetBoltPi(orig)
+	}
 	spec.Args = args
 	spec.Env = env
 	return spec, nil

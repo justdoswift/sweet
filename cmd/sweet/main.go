@@ -43,8 +43,16 @@ func main() {
 	piPath := fs.String("pi", "", "pi executable (default: SWEET_PI, the pi next to sweet, then PATH)")
 	dir := fs.String("cwd", "", "working directory")
 	noHarness := fs.Bool("no-harness", false, "start pi without the sweet harness extensions")
+	prebuildBolt := fs.Bool("prebuild-bolt", false, "internal: rebuild the sweet-bolt precompiled binary")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
+	}
+	if *prebuildBolt {
+		if err := sweet.PrebuildSweetBolt(); err != nil {
+			fmt.Fprintln(os.Stderr, "sweet:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	launchDir = *dir
 	if *version {
@@ -52,9 +60,18 @@ func main() {
 		return
 	}
 
+	pi := *piPath
+	if pi == "" {
+		pi = resolvePi()
+	}
+	boltPi := sweet.IsSweetBoltPiPath(pi)
 	var piArgs []string
 	if !*noHarness {
-		piArgs = append(piArgs, sweet.HarnessArgs()...)
+		if boltPi {
+			piArgs = append(piArgs, sweet.HarnessArgsAt(sweet.SweetBoltHarnessDirForPi(pi))...)
+		} else {
+			piArgs = append(piArgs, sweet.HarnessArgs()...)
+		}
 	}
 	if *cont || *contShort {
 		piArgs = append(piArgs, "--continue")
@@ -71,10 +88,9 @@ func main() {
 	if *provider != "" {
 		piArgs = append(piArgs, "--provider", *provider)
 	}
-
-	pi := *piPath
-	if pi == "" {
-		pi = resolvePi()
+	if boltPi && !*noHarness {
+		sweet.MaybeStartSweetBoltPrebuild(pi)
+		pi = sweet.ResolveSweetBoltPi(pi)
 	}
 	env := withEnv(withoutGexiEventsEnv(os.Environ()), "SWEET_VERSION", sweet.Version)
 	client, err := sweet.Start(sweet.Config{
