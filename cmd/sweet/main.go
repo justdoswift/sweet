@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/term"
@@ -107,6 +108,15 @@ func main() {
 		code = runOnce(client, prompt)
 	} else {
 		code = runREPL(client)
+		if req := pendingReload; req != nil {
+			pendingReload = nil
+			_ = client.Close()
+			if err := syscall.Exec(req.Path, req.Args, os.Environ()); err != nil {
+				fmt.Fprintln(os.Stderr, "sweet: reload:", err)
+				code = 1
+			}
+			os.Exit(code)
+		}
 		printResumeHint(client)
 	}
 	_ = client.Close()

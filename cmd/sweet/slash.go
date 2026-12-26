@@ -39,6 +39,7 @@ var builtinSlashCommands = []slashCommand{
 	{Name: "name", Description: "设置会话显示名称", ArgHint: "<name>", Builtin: true},
 	{Name: "switch", Description: "把当前会话换到另一种载体", ArgHint: "[app|cli]", Builtin: true},
 	{Name: "agent-switch", Description: "切换不同的 Agent 运行时", ArgHint: "[名称]", Builtin: true},
+	{Name: "reload", Description: "重载最新版本的 Sweet 并保留当前会话", Builtin: true},
 	{Name: "export", Description: "将会话导出为 HTML", ArgHint: "[path]", Builtin: true},
 	{Name: "help", Description: "列出可用命令", Builtin: true},
 	{Name: "hotkeys", Description: "查看键盘快捷键", Builtin: true},
@@ -339,6 +340,8 @@ func (t *tui) runBuiltinSlash(name, args string) {
 		t.runSwitchSlash(args)
 	case "agent-switch":
 		t.runAgentSwitchSlash(args)
+	case "reload":
+		t.runReloadSlash()
 	case "quit":
 		t.quit = true
 	default:
