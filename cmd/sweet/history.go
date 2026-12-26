@@ -10,204 +10,251 @@ import (
 	"github.com/justdoswift/sweet/sweet"
 )
 
-// restoreHistory replays a saved Pi conversation into the transcript so
-// sweet --continue and sweet --session <id> reopen with the old chat visible.
-// Thinking stays hidden, tool calls collapse to the same summary rows as a
-// live turn.
-func (t *tui) restoreHistory(raw []json.RawMessage) {
-	type historyMessage struct {
-		Role        string          `json:"role"`
-		StopReason  string          `json:"stopReason"`
-		Content     json.RawMessage `json:"content"`
-		ToolCallID  string          `json:"toolCallId"`
-		ToolName    string          `json:"toolName"`
-		Details     json.RawMessage `json:"details"`
-		NestedCalls json.RawMessage `json:"nestedCalls"`
-		IsError     bool            `json:"isError"`
-		Usage       *sweet.Usage    `json:"usage"`
+type historyMessage struct {
+	Role        string          `json:"role"`
+	StopReason  string          `json:"stopReason"`
+	Content     json.RawMessage `json:"content"`
+	ToolCallID  string          `json:"toolCallId"`
+	ToolName    string          `json:"toolName"`
+	Details     json.RawMessage `json:"details"`
+	NestedCalls json.RawMessage `json:"nestedCalls"`
+	IsError     bool            `json:"isError"`
+	Usage       *sweet.Usage    `json:"usage"`
+}
+
+type historyBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type historyCallPos struct{ item, tool int }
+
+// historyRestorer replays saved Pi messages one at a time so a large session
+// file never has to be held in memory as raw JSON. It keeps the tool-call
+// positions needed to attach later toolResult entries.
+type historyRestorer struct {
+	t          *tui
+	positions  map[string]historyCallPos
+	sinceSpill int
+}
+
+func newHistoryRestorer(t *tui) *historyRestorer {
+	return &historyRestorer{t: t, positions: map[string]historyCallPos{}}
+}
+
+func parseHistoryContent(raw json.RawMessage) (string, int, []toolCall) {
+	if len(raw) == 0 {
+		return "", 0, nil
 	}
-	type block struct {
-		Type      string          `json:"type"`
-		Text      string          `json:"text"`
-		ID        string          `json:"id"`
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text, 0, nil
 	}
-	parse := func(raw json.RawMessage) (string, int, []toolCall) {
-		if len(raw) == 0 {
-			return "", 0, nil
-		}
-		var text string
-		if json.Unmarshal(raw, &text) == nil {
-			return text, 0, nil
-		}
-		var blocks []block
-		if json.Unmarshal(raw, &blocks) != nil {
-			return "", 0, nil
-		}
-		var sb strings.Builder
-		images := 0
-		var calls []toolCall
-		for _, b := range blocks {
-			switch b.Type {
-			case "text":
-				sb.WriteString(b.Text)
-			case "image":
-				images++
-			case "toolCall":
-				if b.Name == "checklist" {
-					// The checklist is the composer badge and popup, not a
-					// transcript step; its result details rebuild the list.
-					continue
-				}
-				c := toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID, ops: opsFromToolArgs(b.Name, b.Arguments)}
-				if b.Name == "subagent" {
-					startSubagentCall(&c, b.Arguments)
-				}
-				calls = append(calls, c)
-			}
-		}
-		return sb.String(), images, calls
+	var blocks []historyBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return "", 0, nil
 	}
-	type callPos struct{ item, tool int }
-	positions := map[string]callPos{}
-	for _, rm := range raw {
-		var m historyMessage
-		if json.Unmarshal(rm, &m) != nil {
-			continue
+	var sb strings.Builder
+	images := 0
+	var calls []toolCall
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			sb.WriteString(b.Text)
+		case "image":
+			images++
+		case "toolCall":
+			if b.Name == "checklist" {
+				// The checklist is the composer badge and popup, not a
+				// transcript step; its result details rebuild the list.
+				continue
+			}
+			c := toolCall{name: b.Name, args: briefArgs(b.Arguments), toolID: b.ID, ops: opsFromToolArgs(b.Name, b.Arguments)}
+			if b.Name == "subagent" {
+				startSubagentCall(&c, b.Arguments)
+			}
+			calls = append(calls, c)
 		}
-		switch m.Role {
-		case "note":
-			text, _, _ := parse(m.Content)
-			if text = strings.TrimSpace(text); text != "" {
-				t.items = append(t.items, item{kind: itemNote, text: text})
+	}
+	return sb.String(), images, calls
+}
+
+func (h *historyRestorer) feed(rm json.RawMessage) {
+	t := h.t
+	if transcriptSpillBudget > 0 {
+		h.sinceSpill += len(rm)
+		if h.sinceSpill >= transcriptSpillBudget/4 {
+			h.sinceSpill = 0
+			t.maybeSpillTranscript()
+		}
+	}
+	var m historyMessage
+	if json.Unmarshal(rm, &m) != nil {
+		return
+	}
+	switch m.Role {
+	case "note":
+		text, _, _ := parseHistoryContent(m.Content)
+		if text = strings.TrimSpace(text); text != "" {
+			t.items = append(t.items, item{kind: itemNote, text: text})
+		}
+	case "user":
+		text, images, _ := parseHistoryContent(m.Content)
+		label := strings.TrimSpace(text)
+		if images > 0 {
+			chips := strings.TrimSpace(strings.Repeat("[image] ", images))
+			if label == "" {
+				label = chips
+			} else {
+				label = chips + " " + label
 			}
-		case "user":
-			text, images, _ := parse(m.Content)
-			label := strings.TrimSpace(text)
-			if images > 0 {
-				chips := strings.TrimSpace(strings.Repeat("[image] ", images))
-				if label == "" {
-					label = chips
-				} else {
-					label = chips + " " + label
+		}
+		if label != "" {
+			t.items = append(t.items, item{kind: itemUser, text: label})
+		}
+	case "assistant":
+		text, _, calls := parseHistoryContent(m.Content)
+		if strings.TrimSpace(text) != "" {
+			conclusion := len(calls) == 0 && m.StopReason == "stop"
+			t.items = append(t.items, item{kind: itemAssistant, text: text, conclusion: conclusion})
+		}
+		if len(calls) > 0 {
+			idx := len(t.items)
+			baseTool := 0
+			if idx > 0 && t.items[idx-1].kind == itemToolGroup {
+				idx--
+				baseTool = len(t.items[idx].tools)
+				t.items[idx].tools = append(t.items[idx].tools, calls...)
+			} else {
+				t.items = append(t.items, item{kind: itemToolGroup, tools: calls})
+			}
+			for j, c := range calls {
+				if c.toolID != "" {
+					h.positions[c.toolID] = historyCallPos{idx, baseTool + j}
 				}
 			}
-			if label != "" {
-				t.items = append(t.items, item{kind: itemUser, text: label})
+		}
+		if m.StopReason == "stop" && len(calls) == 0 {
+			// Mirror a live normal finish: an omitted final checklist write
+			// must not come back as unfinished work after reopening.
+			t.completeChecklist()
+		}
+		if m.Usage != nil && m.Usage.TotalTokens > 0 {
+			t.tokens = m.Usage.TotalTokens
+		}
+		if m.StopReason != "aborted" && m.StopReason != "error" {
+			if n := contextTokenCount(m.Usage); n > 0 {
+				t.contextTokens = n
+				t.contextKnown = true
 			}
-		case "assistant":
-			text, _, calls := parse(m.Content)
-			if strings.TrimSpace(text) != "" {
-				conclusion := len(calls) == 0 && m.StopReason == "stop"
-				t.items = append(t.items, item{kind: itemAssistant, text: text, conclusion: conclusion})
+		}
+	case "toolResult":
+		if m.ToolName == "checklist" && !m.IsError {
+			if items, ok := parseChecklistPayload(m.Details); ok {
+				t.applyChecklist(items)
 			}
-			if len(calls) > 0 {
-				idx := len(t.items)
-				baseTool := 0
-				if idx > 0 && t.items[idx-1].kind == itemToolGroup {
-					idx--
-					baseTool = len(t.items[idx].tools)
-					t.items[idx].tools = append(t.items[idx].tools, calls...)
-				} else {
-					t.items = append(t.items, item{kind: itemToolGroup, tools: calls})
-				}
-				for j, c := range calls {
-					if c.toolID != "" {
-						positions[c.toolID] = callPos{idx, baseTool + j}
+		}
+		// In Sweet's default codemode environment the checklist is a nested
+		// call recorded on the parent tool result's nestedCalls list.
+		if len(m.NestedCalls) > 0 && !m.IsError {
+			var nested struct {
+				Calls []struct {
+					Name      string          `json:"name"`
+					Status    string          `json:"status"`
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"calls"`
+			}
+			if json.Unmarshal(m.NestedCalls, &nested) == nil {
+				for _, c := range nested.Calls {
+					if c.Name != "checklist" || c.Status == "error" {
+						continue
+					}
+					if items, ok := parseChecklistPayload(c.Arguments); ok {
+						t.applyChecklist(items)
 					}
 				}
 			}
-			if m.StopReason == "stop" && len(calls) == 0 {
-				// Mirror a live normal finish: an omitted final checklist write
-				// must not come back as unfinished work after reopening.
-				t.completeChecklist()
-			}
-			if m.Usage != nil && m.Usage.TotalTokens > 0 {
-				t.tokens = m.Usage.TotalTokens
-			}
-			if m.StopReason != "aborted" && m.StopReason != "error" {
-				if n := contextTokenCount(m.Usage); n > 0 {
-					t.contextTokens = n
-					t.contextKnown = true
-				}
-			}
-		case "toolResult":
-			if m.ToolName == "checklist" && !m.IsError {
-				if items, ok := parseChecklistPayload(m.Details); ok {
-					t.applyChecklist(items)
-				}
-			}
-			// In Sweet's default codemode environment the checklist is a nested
-			// call recorded on the parent tool result's nestedCalls list.
-			if len(m.NestedCalls) > 0 && !m.IsError {
-				var nested struct {
-					Calls []struct {
-						Name      string          `json:"name"`
-						Status    string          `json:"status"`
-						Arguments json.RawMessage `json:"arguments"`
-					} `json:"calls"`
-				}
-				if json.Unmarshal(m.NestedCalls, &nested) == nil {
-					for _, c := range nested.Calls {
-						if c.Name != "checklist" || c.Status == "error" {
-							continue
-						}
-						if items, ok := parseChecklistPayload(c.Arguments); ok {
-							t.applyChecklist(items)
-						}
-					}
-				}
-			}
-			if pos, ok := positions[m.ToolCallID]; ok && pos.item < len(t.items) && pos.tool < len(t.items[pos.item].tools) {
-				t.items[pos.item].tools[pos.tool].running = false
-				t.items[pos.item].tools[pos.tool].err = m.IsError
-			}
+		}
+		if pos, ok := h.positions[m.ToolCallID]; ok && pos.item < len(t.items) && pos.tool < len(t.items[pos.item].tools) {
+			t.items[pos.item].tools[pos.tool].running = false
+			t.items[pos.item].tools[pos.tool].err = m.IsError
 		}
 	}
+}
+
+func (h *historyRestorer) finish() {
+	t := h.t
 	// A fully completed checklist is no longer a live task and should not
 	// reappear when a session is reopened. Incomplete lists still resume so
 	// unfinished work remains visible.
 	if done, total := checklistCounts(t.checklist); total > 0 && done == total {
 		t.applyChecklist(nil)
 	}
+	t.maybeSpillTranscript()
 }
 
-// sessionFileHistory reads a Pi session JSONL file and returns every message
-// on the active branch, in order, including the turns a compaction folded out
-// of the model context. get_messages only reports the post-compaction context,
-// so scrolling up in a reopened session could not reach earlier chat; the file
-// still has them all.
-func sessionFileHistory(path, leafID string) []json.RawMessage {
+// restoreHistory replays a saved Pi conversation into the transcript so
+// sweet --continue and sweet --session <id> reopen with the old chat visible.
+// Thinking stays hidden, tool calls collapse to the same summary rows as a
+// live turn.
+func (t *tui) restoreHistory(raw []json.RawMessage) {
+	h := newHistoryRestorer(t)
+	for _, rm := range raw {
+		h.feed(rm)
+	}
+	h.finish()
+}
+
+type sessionFileMeta struct {
+	typ      string
+	parentID string
+	offset   int64
+	length   int64
+}
+
+// streamSessionFileHistory reads a Pi session JSONL file and calls fn for
+// every message on the active branch, in order, including the turns a
+// compaction folded out of the model context. It scans the file twice—first
+// for lightweight entry metadata and offsets, then for the chain's messages—
+// so memory use stays proportional to the active branch rather than the whole
+// file size. It returns the number of messages fed.
+func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return 0
 	}
 	defer f.Close()
-	type entry struct {
-		Type     string          `json:"type"`
-		ID       string          `json:"id"`
-		ParentID string          `json:"parentId"`
-		Message  json.RawMessage `json:"message"`
-	}
-	var entries []entry
+	var entries []sessionFileMeta
 	byID := map[string]int{}
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+	reader := bufio.NewReaderSize(f, 256*1024)
+	var offset int64
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		lineLen := int64(len(line))
+		if lineLen > 0 {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				var e struct {
+					Type     string `json:"type"`
+					ID       string `json:"id"`
+					ParentID string `json:"parentId"`
+				}
+				if json.Unmarshal(trimmed, &e) == nil && e.Type != "" && e.Type != "session" {
+					byID[e.ID] = len(entries)
+					entries = append(entries, sessionFileMeta{typ: e.Type, parentID: e.ParentID, offset: offset, length: lineLen})
+				}
+			}
+			offset += lineLen
 		}
-		var e entry
-		if json.Unmarshal(line, &e) != nil || e.Type == "" || e.Type == "session" {
-			continue
+		if readErr != nil {
+			break
 		}
-		byID[e.ID] = len(entries)
-		entries = append(entries, e)
 	}
 	if len(entries) == 0 {
-		return nil
+		return 0
 	}
 	// Walk from the active leaf back to the root. The leaf comes from Pi's
 	// get_tree; the last line of the file can belong to another branch. Keep
@@ -218,32 +265,61 @@ func sessionFileHistory(path, leafID string) []json.RawMessage {
 			idx = i
 		}
 	}
-	var chain []entry
+	var chain []int
 	seen := map[int]bool{}
 	for idx >= 0 && idx < len(entries) && !seen[idx] {
 		seen[idx] = true
-		e := entries[idx]
-		chain = append(chain, e)
-		if e.ParentID == "" {
+		chain = append(chain, idx)
+		parentID := entries[idx].parentID
+		if parentID == "" {
 			break
 		}
-		next, ok := byID[e.ParentID]
+		next, ok := byID[parentID]
 		if !ok {
 			break
 		}
 		idx = next
 	}
-	var out []json.RawMessage
+	count := 0
+	var buf []byte
 	for i := len(chain) - 1; i >= 0; i-- {
-		e := chain[i]
-		switch e.Type {
+		e := entries[chain[i]]
+		switch e.typ {
 		case "message":
-			if len(e.Message) > 0 {
-				out = append(out, e.Message)
+			if e.length <= 0 {
+				continue
 			}
+			if cap(buf) < int(e.length) {
+				buf = make([]byte, e.length)
+			}
+			buf = buf[:e.length]
+			n, err := f.ReadAt(buf, e.offset)
+			if err != nil && n <= 0 {
+				continue
+			}
+			var line struct {
+				Message json.RawMessage `json:"message"`
+			}
+			if json.Unmarshal(bytes.TrimSpace(buf[:n]), &line) != nil || len(line.Message) == 0 {
+				continue
+			}
+			fn(line.Message)
+			count++
 		case "compaction":
-			out = append(out, json.RawMessage(`{"role":"note","content":"上下文已压缩，之前的记录仍可查看"}`))
+			fn(json.RawMessage(`{"role":"note","content":"上下文已压缩，之前的记录仍可查看"}`))
+			count++
 		}
 	}
+	return count
+}
+
+// sessionFileHistory collects streamSessionFileHistory's messages into a
+// slice. Loading uses streamSessionFileHistory directly; this helper remains
+// for tests and small callers.
+func sessionFileHistory(path, leafID string) []json.RawMessage {
+	var out []json.RawMessage
+	streamSessionFileHistory(path, leafID, func(raw json.RawMessage) {
+		out = append(out, raw)
+	})
 	return out
 }

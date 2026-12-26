@@ -78,10 +78,36 @@ type item struct {
 
 	tools []toolCall // itemToolGroup
 
-	lines    []sweet.Line // assistant markdown, cached for width
-	cacheW   int
-	cacheFor string
-	mdCache  sweet.MarkdownCache // streaming assistant block cache
+	lines      []sweet.Line // assistant markdown, cached for width
+	cacheW     int
+	cacheFor   string
+	cacheBytes int                 // approximate retained size of lines, for the cache budget
+	mdCache    sweet.MarkdownCache // streaming assistant block cache
+
+	// textBuf accumulates streamed text without quadratic string concat.
+	textBuf *strings.Builder
+
+	// spilled text lives in the transcript spill file instead of memory.
+	spilled  bool
+	spillOff int64
+	spillLen int
+
+	// height cache lets off-screen items be sized without keeping rendered lines.
+	hDone     bool
+	hLines    int
+	hW        int
+	hKey      string
+	keepFrame uint64
+}
+
+type frameEntry struct {
+	idx          int
+	start        int // first line, including gaps and conclusion divider
+	displayStart int // first line of the item's rendered output
+	h            int
+	hasGap       bool
+	hasDivider   bool
+	isTool       bool
 }
 
 type keyKind int
@@ -275,8 +301,13 @@ type tui struct {
 	contextKnown   bool   // false until usage is valid (e.g. after compaction)
 	thinkingTokens int    // current assistant step's thinking token count
 	thinkText      string // streamed thinking text, only used to estimate tokens
-	thinkCJK       int    // incremental estimator: CJK runes seen in thinkText
-	thinkOther     int    // incremental estimator: other runes seen in thinkText
+	thinkBuf       *strings.Builder
+	thinkCJK       int // incremental estimator: CJK runes seen in thinkText
+	thinkOther     int // incremental estimator: other runes seen in thinkText
+	spillFile      *os.File
+	spillNext      int64
+	frameLayout    []frameEntry
+	frameSeq       uint64
 	cwd            string
 	branch         string
 	scroll         int
@@ -384,6 +415,7 @@ func runTUI(client *sweet.Client) int {
 	defer term.Restore(fd, oldState)
 
 	t := &tui{client: client, model: "pi", agentName: sweetAgentName(), streamIdx: -1, thinkIdx: -1, toolStarts: map[string]time.Time{}, responses: make(chan cmdResult, 8)}
+	defer t.resetTranscriptMemory()
 	t.theme = loadThemeColors()
 	t.themeFile = strings.TrimSpace(os.Getenv("GEXI_THEME_FILE"))
 	prefs := loadSettings()
@@ -564,10 +596,13 @@ func (t *tui) loadState() {
 			leafID = *tree.LeafID
 		}
 	}
-	if history := sessionFileHistory(t.sessionFile, leafID); len(history) > 0 {
-		t.restoreHistory(history)
-		t.loadSlashCommands()
-		return
+	if t.sessionFile != "" {
+		h := newHistoryRestorer(t)
+		if streamSessionFileHistory(t.sessionFile, leafID, h.feed) > 0 {
+			h.finish()
+			t.loadSlashCommands()
+			return
+		}
 	}
 	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_messages"}); err == nil && resp.Success {
 		var data struct {
@@ -1941,7 +1976,7 @@ func (t *tui) beginTurn(text string) {
 	t.abortNoted = false
 	t.parseErrorSeen = false
 	t.thinkStarted = now
-	t.thinkText = ""
+	t.thinkText, t.thinkBuf = "", nil
 	t.thinkingTokens = 0
 	t.turnBase = t.stats
 	t.stats.turns++
@@ -2217,7 +2252,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 		if json.Unmarshal(ev.Message, &msg) == nil && msg.Role == "assistant" {
 			t.progressAfterRetry()
 			t.streamIdx, t.thinkIdx = -1, -1
-			t.thinkText = ""
+			t.thinkText, t.thinkBuf = "", nil
 			t.thinkingTokens = 0
 			t.thinkCJK, t.thinkOther = 0, 0
 			t.streaming = false
@@ -2254,7 +2289,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 			switch a.Type {
 			case "thinking_start":
 				t.thinkIdx = -1
-				t.thinkText = ""
+				t.thinkText, t.thinkBuf = "", nil
 				t.thinkingTokens = 0
 				t.thinkCJK, t.thinkOther = 0, 0
 				t.streaming = false
@@ -2271,7 +2306,7 @@ func (t *tui) onEvent(ev sweet.Record) {
 				}
 			case "thinking_end":
 				if a.Content != "" {
-					t.thinkText = a.Content
+					t.thinkText, t.thinkBuf = a.Content, nil
 					t.recountThinking(a.Content)
 				}
 			case "text_delta":
@@ -2376,22 +2411,28 @@ func (t *tui) onEvent(ev sweet.Record) {
 		case reasoning > 0:
 			t.thinkingTokens = reasoning
 		}
-		t.thinkText = ""
+		t.thinkText, t.thinkBuf = "", nil
 		t.thinkCJK, t.thinkOther = 0, 0
+		idx := t.streamingAssistant()
+		if idx >= 0 {
+			t.items[idx].mdCache = sweet.MarkdownCache{}
+			t.items[idx].textBuf = nil
+		}
 		if strings.TrimSpace(text) != "" {
 			conclusion := msg.StopReason == "stop" && !hasToolCall
-			if idx := t.streamingAssistant(); idx >= 0 {
+			if idx >= 0 {
 				t.items[idx].text = text
 				t.items[idx].conclusion = conclusion
 			} else {
 				t.items = append(t.items, item{kind: itemAssistant, text: text, conclusion: conclusion})
 			}
-		} else if idx := t.streamingAssistant(); idx >= 0 && strings.TrimSpace(t.items[idx].text) == "" {
+		} else if idx >= 0 && strings.TrimSpace(t.items[idx].text) == "" {
 			// Whitespace-only text before a tool call is not an answer; drop
 			// it so it does not leave an empty gap or split tool groups.
 			t.removeItem(idx)
 		}
 		t.streamIdx, t.thinkIdx = -1, -1
+		t.maybeSpillTranscript()
 		switch msg.StopReason {
 		case "aborted":
 			if t.aborting {
@@ -2778,11 +2819,21 @@ func setupStat(s sessionStats) string {
 func (t *tui) appendDelta(delta string) {
 	idx := t.streamingAssistant()
 	if idx < 0 {
-		t.items = append(t.items, item{kind: itemAssistant, text: delta})
+		buf := &strings.Builder{}
+		buf.Grow(len(delta))
+		buf.WriteString(delta)
+		t.items = append(t.items, item{kind: itemAssistant, text: delta, textBuf: buf})
 		t.streamIdx = len(t.items) - 1
 		return
 	}
-	t.items[idx].text += delta
+	it := &t.items[idx]
+	if it.textBuf == nil {
+		it.textBuf = &strings.Builder{}
+		it.textBuf.Grow(len(it.text) + len(delta))
+		it.textBuf.WriteString(it.text)
+	}
+	it.textBuf.WriteString(delta)
+	it.text = it.textBuf.String()
 }
 
 func (t *tui) streamingAssistant() int {
@@ -2796,7 +2847,12 @@ func (t *tui) appendThinking(delta string) {
 	if delta == "" {
 		return
 	}
-	t.thinkText += delta
+	if t.thinkBuf == nil {
+		t.thinkBuf = &strings.Builder{}
+		t.thinkBuf.WriteString(t.thinkText)
+	}
+	t.thinkBuf.WriteString(delta)
+	t.thinkText = t.thinkBuf.String()
 	// Update the estimate on every delta so the live count grows with the
 	// thought instead of freezing at the first token until final usage lands.
 	for _, r := range delta {
@@ -3088,31 +3144,53 @@ func (t *tui) runningToolStatus() string {
 }
 
 func (it *item) render(width int, expandTools bool) []sweet.Line {
+	return it.renderWithText(width, expandTools, it.text, it.textKey(), true)
+}
+
+func (it *item) renderWithText(width int, expandTools bool, text, key string, keep bool) []sweet.Line {
 	switch it.kind {
 	case itemUser:
-		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
-			bar := []sweet.Span{{Text: "│ ", Style: "36"}}
-			it.lines = sweet.WrapText(it.text, bar, bar, width, "")
-			it.cacheW, it.cacheFor = width, it.text
+		if keep && it.lines != nil && it.cacheW == width && it.cacheFor == key {
+			return it.lines
 		}
-		return it.lines
-	case itemAssistant:
-		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
-			it.lines = it.mdCache.Render(it.text, width)
-			it.cacheW, it.cacheFor = width, it.text
-		}
-		return it.lines
-	case itemThinking:
-		key := "thinking:" + formatCount(it.thinkingTokens)
-		if it.lines == nil || it.cacheW != width || it.cacheFor != key {
-			label := "正在思考"
-			if it.thinkingTokens > 0 {
-				label = "正在思考 " + formatCount(it.thinkingTokens) + " 词元"
-			}
-			it.lines = sweet.WrapText(label, []sweet.Span{{Text: "✻ ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
+		bar := []sweet.Span{{Text: "│ ", Style: "36"}}
+		lines := sweet.WrapText(text, bar, bar, width, "")
+		if keep {
+			it.rememberLines(lines)
 			it.cacheW, it.cacheFor = width, key
 		}
-		return it.lines
+		return lines
+	case itemAssistant:
+		if keep && it.lines != nil && it.cacheW == width && it.cacheFor == key {
+			return it.lines
+		}
+		var lines []sweet.Line
+		if keep {
+			lines = it.mdCache.Render(text, width)
+		} else {
+			var cache sweet.MarkdownCache
+			lines = cache.Render(text, width)
+		}
+		if keep {
+			it.rememberLines(lines)
+			it.cacheW, it.cacheFor = width, key
+		}
+		return lines
+	case itemThinking:
+		tokenKey := "thinking:" + formatCount(it.thinkingTokens)
+		if keep && it.lines != nil && it.cacheW == width && it.cacheFor == tokenKey {
+			return it.lines
+		}
+		label := "正在思考"
+		if it.thinkingTokens > 0 {
+			label = "正在思考 " + formatCount(it.thinkingTokens) + " 词元"
+		}
+		lines := sweet.WrapText(label, []sweet.Span{{Text: "✻ ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
+		if keep {
+			it.rememberLines(lines)
+			it.cacheW, it.cacheFor = width, tokenKey
+		}
+		return lines
 	case itemToolGroup:
 		if len(it.tools) == 0 {
 			return nil
@@ -3164,11 +3242,15 @@ func (it *item) render(width int, expandTools bool) []sweet.Line {
 		}
 		return out
 	case itemNote:
-		if it.lines == nil || it.cacheW != width || it.cacheFor != it.text {
-			it.lines = sweet.WrapText(it.text, []sweet.Span{{Text: "· ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
-			it.cacheW, it.cacheFor = width, it.text
+		if keep && it.lines != nil && it.cacheW == width && it.cacheFor == key {
+			return it.lines
 		}
-		return it.lines
+		lines := sweet.WrapText(text, []sweet.Span{{Text: "· ", Style: "2"}}, []sweet.Span{{Text: "  ", Style: "2"}}, width, "2")
+		if keep {
+			it.rememberLines(lines)
+			it.cacheW, it.cacheFor = width, key
+		}
+		return lines
 	}
 	return nil
 }
@@ -3294,8 +3376,8 @@ func (t *tui) buildFrame() *frameOutput {
 		transH = 1
 	}
 
-	var lines []sweet.Line
-	var toolLines []int
+	layout := t.frameLayout[:0]
+	total := 0
 	hadProcess := false
 	for i := range t.items {
 		it := &t.items[i]
@@ -3308,34 +3390,31 @@ func (t *tui) buildFrame() *frameOutput {
 				continue
 			}
 		}
-		rendered := it.render(contentW, t.expandTools)
-		if len(rendered) == 0 {
+		h := t.itemHeight(it, i, contentW, t.expandTools)
+		if h == 0 {
 			continue
+		}
+		entry := frameEntry{idx: i, start: total, h: h, isTool: it.kind == itemToolGroup}
+		if total > 0 {
+			entry.hasGap = true
+			total += contentGapY
 		}
 		if it.kind == itemAssistant {
 			if it.conclusion && hadProcess {
-				before := make([]sweet.Line, 0, contentGapY+1)
-				before = append(before, conclusionDivider(contentW))
-				before = append(before, contentGapLines()...)
-				rendered = append(before, rendered...)
+				entry.hasDivider = true
+				total += 1 + contentGapY
 			}
 			hadProcess = true
 		}
-		if len(lines) > 0 {
-			lines = append(lines, contentGapLines()...)
-		}
-		if it.kind == itemToolGroup {
-			toolLines = append(toolLines, len(lines))
-		}
-		for _, l := range rendered {
-			lines = append(lines, clipLine(l, contentW))
-		}
+		entry.displayStart = total
+		total += h
+		layout = append(layout, entry)
 	}
-
-	if t.turnLoadingActive() {
-		lines = append(lines, t.turnLoadingLine())
+	t.frameLayout = layout
+	loadingLine := t.turnLoadingActive()
+	if loadingLine {
+		total++
 	}
-	total := len(lines)
 	// scroll counts lines from the bottom. While the user is scrolled up,
 	// new output growing the transcript must not pull the viewport down:
 	// grow scroll by the same delta so the visible lines stay put. At the
@@ -3434,19 +3513,58 @@ func (t *tui) buildFrame() *frameOutput {
 		}
 	}
 
+	t.frameSeq++
+	seq := t.frameSeq
 	t.toolRows = map[int]bool{}
-	for _, idx := range toolLines {
-		row := transTop + (idx - start)
-		if idx >= 0 && row >= transTop && row <= transBottom {
-			t.toolRows[row] = true
+	for _, e := range layout {
+		entryEnd := e.displayStart + e.h
+		if entryEnd <= start || e.start >= end {
+			continue
+		}
+		t.items[e.idx].keepFrame = seq
+		if e.hasDivider {
+			dividerPos := e.start + contentGapY
+			if dividerPos >= start && dividerPos < end {
+				put(transTop+(dividerPos-start), conclusionDivider(contentW))
+			}
+		}
+		if e.isTool && e.displayStart >= start && e.displayStart < end {
+			row := transTop + (e.displayStart - start)
+			if row >= transTop && row <= transBottom {
+				t.toolRows[row] = true
+			}
+		}
+		from := 0
+		if start > e.displayStart {
+			from = start - e.displayStart
+		}
+		to := e.h
+		if end < entryEnd {
+			to = end - e.displayStart
+		}
+		if from >= to {
+			continue
+		}
+		it := &t.items[e.idx]
+		rendered := t.itemVisibleLines(it, e.idx, contentW, t.expandTools)
+		if to > len(rendered) {
+			to = len(rendered)
+		}
+		for j := from; j < to; j++ {
+			pos := e.displayStart + j
+			row := transTop + (pos - start)
+			if row >= transTop && row <= transBottom {
+				put(row, rendered[j])
+			}
 		}
 	}
-	for row := transTop; row <= transBottom; row++ {
-		idx := start + (row - transTop)
-		if idx >= 0 && idx < total {
-			put(row, lines[idx])
+	if loadingLine {
+		pos := total - 1
+		if pos >= start && pos < end {
+			put(transTop+(pos-start), t.turnLoadingLine())
 		}
 	}
+	t.evictLineCache(seq)
 
 	boxRow := func(spans sweet.Line) sweet.Line {
 		used := spansWidth(spans)

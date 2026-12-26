@@ -522,6 +522,7 @@ func (t *tui) callSlash(action string, cmd map[string]any, timeout time.Duration
 func (t *tui) resetSessionView() {
 	t.items = nil
 	t.streamIdx, t.thinkIdx = -1, -1
+	t.resetTranscriptMemory()
 	t.stats = sessionStats{}
 	t.turnBase = sessionStats{}
 	t.tokens = 0
@@ -529,7 +530,7 @@ func (t *tui) resetSessionView() {
 	t.contextWindow = 0
 	t.contextKnown = false
 	t.thinkingTokens = 0
-	t.thinkText = ""
+	t.thinkText, t.thinkBuf = "", nil
 	t.thinkCJK, t.thinkOther = 0, 0
 	t.lastAnswer = ""
 	t.sessionID, t.sessionFile = "", ""
