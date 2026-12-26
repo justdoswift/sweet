@@ -271,3 +271,18 @@
   - 逐题变化：新增通过 `dna-insert`、`large-scale-text-editing`；失去 `chess-best-move`；其余与旧基线一致（`gcode-to-text`、`pytorch-model-cli`、`filter-js-from-html`、`make-doom-for-mips` 仍 0 分）。
   - 归因：`dna-insert` 改善很大程度来自新 verifier（旧基线受硬编码边界歧义影响 0 分；新 verifier 已单独验证可接受合法等价引物）；`large-scale-text-editing` 改善可能来自新提示与低并发稳定性；`chess-best-move` 丢失是模型只输出 `e2e4`、少 `g2g4` 的单次输出错误；`gcode-to-text`（3.76M input / 105k output、$0.1009）仍把 `3` 读成 `S`，`filter-js-from-html` 仍改坏 clean HTML，`pytorch-model-cli` 仍选错归一化，`make-doom-for-mips` frame 测试通过但 `test_vm_execution` 断言失败，说明通用提示尚未解决这些目标问题。
   - 结论：B@5 相对旧基线为 **小幅提升（+1 题，23 vs 22）**，但改善主要来自 verifier 修复、低并发稳定性和单题波动；没有过拟合迹象（仍无题名/答案特判，目标难题多数未改善），但只有单轮且旧基线是 28 并发而 B 是 5 并发，不能把 +1 全归因于新 harness；建议保持待观察，发布前在同并发下再重复一轮或扩大样本。
+
+### OBS-012 · BOLT Agent 浏览器工具从 ego_browser(egolite) 切换为 agent_browser(agent-browser)
+
+- **状态**：待观察（代码已改并通过定向测试；未发布、未做真实 FHT 复测）
+- **登记日期**：2026-12-26
+- **改动位置**：
+  - `sweet/harness/extensions/ego-browser.ts` 删除；新增 `sweet/harness/extensions/agent-browser.ts`：注册 `agent_browser` 工具（参数 `command` 单条 agent-browser CLI 命令 + 可选 `timeout_ms`，默认 180s，工具内按 shell 引号规则分词后 `pi.exec("agent-browser", argv)`）。工具描述内嵌 agent-browser `skills get core --full` 的精简最佳实践（核心循环 open → snapshot -i → 操作 @ref → 再 snapshot、命令清单、wait 语法、会话隔离 `--session`、`--restore`/`--cdp`/`--auto-connect`/`--profile`、troubleshooting、安全规则），模型无需每次先调用 skills 查询。
+  - `sweet/harness/extensions/sweet-progress.ts`：浏览器批处理提示改为 `agent_browser` 口径（快照→按 @ref 操作→尽量少的轮次，成功即停；优先 snapshot/read/eval 紧凑文本，仅 canvas/视觉才截图）。
+  - 测试：`sweet/performance_guidance_test.go`、`sweet/harness_tools_test.go` 改为断言 `agent-browser.ts` / `agent_browser` 工具的指导语与 fake CLI 回传。
+  - 文档：`README.md`、`sweet/harness/VERSIONS.md` 引用更新。
+- **观察指标（固定口径）**：同模型同任务下浏览器任务的成功率、每任务请求数、elapsed、cost、对 `skills get core` 查询命令的调用次数（期望下降）、工具失败中 `agent_browser` 错误类型分布（未知命令/未找到 ref/超时）、截图次数与 token 用量。
+- **护栏**：非浏览器任务行为不变；工具调用语义保持（stdout/stderr/退出码/超时提示）；`go test ./...` 全通过；不触发其它工具改动。
+- **改动前基线**：OBS-005 记录的 egolite 生产形态（codemode-only，5 次 A/B，墙钟均值 30.25s、请求均值 27.35、egolite 均值 5.8）。
+- **对比方法**：发布后按同口径（同模型、同任务、原始超时）对比浏览器相关任务的请求数/耗时/触发 `skills get` 次数；样本不足前保持“待观察”。
+- **本地验证**：`go test ./sweet -run 'TestHarnessPerformanceGuidance|TestHarnessBrowserAndComputerTools'` 通过（3.311s）。

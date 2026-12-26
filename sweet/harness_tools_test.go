@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// toolFakeProvider answers the first request with a tool call to ego_browser
+// toolFakeProvider answers the first request with a tool call to agent_browser
 // and every later request with a short final answer, recording the bodies.
 type toolFakeProvider struct {
 	mu     sync.Mutex
@@ -52,7 +52,7 @@ func newToolFakeProvider(t *testing.T) *toolFakeProvider {
 				"role": "assistant",
 				"tool_calls": []map[string]any{{
 					"index": 0, "id": "call_ego_1", "type": "function",
-					"function": map[string]any{"name": "ego_browser", "arguments": `{"script":"console.log('hi')"}`},
+					"function": map[string]any{"name": "agent_browser", "arguments": `{"command":"snapshot"}`},
 				}},
 			}, nil)
 			write(map[string]any{}, "tool_calls")
@@ -116,8 +116,8 @@ func systemText(req map[string]any) string {
 }
 
 // TestHarnessBrowserAndComputerTools checks the two capability extensions
-// in a real Pi: ego_browser is declared to the model and runs through the
-// ego-browser CLI, and Cua Driver's MCP server is registered as a codemode
+// in a real Pi: agent_browser is declared to the model and runs through the
+// agent-browser CLI, and Cua Driver's MCP server is registered as a codemode
 // namespace without touching the user's mcp.json.
 func TestHarnessBrowserAndComputerTools(t *testing.T) {
 	piPath, err := exec.LookPath("pi")
@@ -129,11 +129,11 @@ func TestHarnessBrowserAndComputerTools(t *testing.T) {
 	fake := newToolFakeProvider(t)
 	agentDir := writeFakeAgentDir(t, fake.srv.URL)
 
-	// A fake ego-browser on PATH proves the tool reaches the CLI and passes
-	// the script through.
+	// A fake agent-browser on PATH proves the tool reaches the CLI and passes
+	// the command through.
 	binDir := t.TempDir()
-	fakeEgo := filepath.Join(binDir, "ego-browser")
-	if err := os.WriteFile(fakeEgo, []byte("#!/bin/sh\necho \"fake-ego ran: $3\"\n"), 0o755); err != nil {
+	fakeAgentBrowser := filepath.Join(binDir, "agent-browser")
+	if err := os.WriteFile(fakeAgentBrowser, []byte("#!/bin/sh\necho \"fake-agent-browser ran: $*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(),
@@ -173,14 +173,14 @@ settled:
 		t.Fatalf("requests = %d, want at least 2", len(reqs))
 	}
 	names := toolNames(reqs[0])
-	hasEgo := false
+	hasAgentBrowser := false
 	for _, n := range names {
-		if n == "ego_browser" {
-			hasEgo = true
+		if n == "agent_browser" {
+			hasAgentBrowser = true
 		}
 	}
-	if !hasEgo {
-		t.Fatalf("first request tools = %v, want ego_browser among them", names)
+	if !hasAgentBrowser {
+		t.Fatalf("first request tools = %v, want agent_browser among them", names)
 	}
 	hasCua := map[string]bool{}
 	for _, n := range names {
@@ -196,7 +196,7 @@ settled:
 	if sys := systemText(reqs[0]); !strings.Contains(sys, "cua_driver") {
 		t.Errorf("system prompt does not mention the cua_driver MCP namespace:\n%s", sys[:min(len(sys), 2000)])
 	}
-	// The second request carries the tool result from the fake ego-browser.
+	// The second request carries the tool result from the fake agent-browser.
 	foundResult := false
 	msgs, _ := reqs[1]["messages"].([]any)
 	for _, m := range msgs {
@@ -205,11 +205,11 @@ settled:
 			continue
 		}
 		content := fmt.Sprint(msg["content"])
-		if strings.Contains(content, "fake-ego ran: console.log('hi')") {
+		if strings.Contains(content, "fake-agent-browser ran: snapshot") {
 			foundResult = true
 		}
 	}
 	if !foundResult {
-		t.Fatalf("tool result from ego_browser was not sent back to the model:\n%v", msgs)
+		t.Fatalf("tool result from agent_browser was not sent back to the model:\n%v", msgs)
 	}
 }

@@ -18,7 +18,7 @@
 - Recovery (`deepseek-reasoning.ts`, `sweet-stream-retry.ts`): strip replayed
   DeepSeek reasoning, retry degenerate reasoning echoes, clean malformed old
   replies, and retry truncated or malformed provider streams.
-- Integrations: `ego-browser.ts` (`ego_browser` tool),
+- Integrations: `agent-browser.ts` (`agent_browser` tool),
   `computer-use.ts` (cua-driver MCP registration and guidance),
   `subagents.ts` (Sweet runtime subagent roles), `session-tree.ts`
   (`sweet-tree-navigate` command for `/tree`), `sweet-identity.ts`
