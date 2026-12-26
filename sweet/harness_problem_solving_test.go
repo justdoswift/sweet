@@ -22,6 +22,13 @@ func TestHarnessProblemSolvingProtocolAndSnapshotTool(t *testing.T) {
 		"Read-only compact snapshot",
 		"before_agent_start",
 		"sweet_problem_solving",
+		"Finishing checks",
+		"sweet_finishing",
+		"mechanically check each one against the deliverable",
+		"test invariants and negative cases",
+		"byte-for-byte when preservation is required",
+		"Do not rely on a single example",
+		"second independent view",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("sweet-problem-solving.ts missing %q", want)

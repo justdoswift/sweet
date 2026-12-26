@@ -27,6 +27,25 @@ text(JSON.stringify({timed_out: r.timed_out, exit_code: r.exit_code, output: r.o
 	}
 }
 
+func TestToolLayerResourceHintOnExit137(t *testing.T) {
+	reqs := runToolLayerScript(t, `
+let out = "";
+try { const r = await tools.bash({command: "exit 137", timeout: 5}); out = "resolved:" + JSON.stringify(r); }
+catch (e) { out = "threw:" + String(e); }
+text(out);
+`)
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want at least 2", len(reqs))
+	}
+	second, _ := json.Marshal(reqs[1])
+	body := string(second)
+	for _, want := range []string{"[resource hint]", "exit_code", "137", "lower build/test parallelism"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("resource failure result missing %q: %s", want, body[:min(len(body), 2500)])
+		}
+	}
+}
+
 func TestToolLayerEditMismatchShowsNearestLine(t *testing.T) {
 	reqs := runToolLayerScript(t, `
 await tools.write({path: "hint-test.txt", content: "// header\nconst answer = 42;\n// footer\n"});

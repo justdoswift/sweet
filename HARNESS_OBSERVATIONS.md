@@ -2,6 +2,15 @@
 
 用于记录 Sweet harness 改动，并在后续统计分析与优化时逐项对比改动前后的真实会话数据。
 
+## 版本记录
+
+本仓库 harness 实验使用不带 `v` 的标签，与 Sweet 产品发布标签 `v0.0.x` 区分。
+
+- **0.0.1**（对应 tag `0.0.1`，本次提交）：sweet-bolt harness 通用完成前核对（Finishing checks）与资源感知/OOM 提示（OBS-011）；B@5 FHT 23/28（旧基线 22/28，详见 OBS-011）。配套的 `dna-insert` verifier 修复应用在本机 Harbor 任务包缓存（补丁 `/tmp/dna-test/verifier.patch`），不属于本仓库提交。
+- **0.0.0**（对应 tag `0.0.0`，指向 `70ea95e`，即 `Release 0.0.73`）：本次 harness 改动前的基线（旧 harness + 旧 verifier，FHT 22/28）。
+
+回滚/对比：`git checkout 0.0.0` 或 `git diff 0.0.0..0.0.1`。产品版本号仍以 `sweet/rpc.go` 与 `v0.0.x` 发布 tag 为准，本版本记录不改变产品版本。
+
 ## 规则
 
 - 涉及工具层、系统提示/guidance、超时/预算、后台执行等会改变 agent 行为的 harness 改动，完成后立即登记一条观察项。
@@ -230,3 +239,35 @@
     - `schemelike-metacircular-eval`：最后一个嵌套 bash（`timeout=300`）在 t_ms=142437 启动，约 310.5s 后 pig 进程消失（无 `tool_execution_end`，trace 被记为 unsettled），sweet.err 仅 `sweet: pi exited`、exit_code=1。旧 pig 基线同样有 5m00s bash 超时（`caffe-cifar-10`）且能继续。本机 darwin Piglet Binary + `SWEET_BASH_TIMEOUT=3` 复现超时后进程存活（rc=0），未能直接复现退出；根因待查（需保留 pig stderr / 针对 Piglet Binary 融合模式跑 timeout 路径），不排除 C 项融合运行时的超时回归。
   - 统计口径验证：`fht-ab-pig2` 的 summary 中 pig 嵌套工具已正确归并（如 `kv-store-grpc` operations 仅 `request/*`、`task/task`、`tool/codemode`、`turn/turn`；`mteb-leaderboard` tool/codemode 32 次 552.2s，无重复 `tool/bash`）；A 项修复在真实评测 trace 上生效。
   - 结论/下一步：A 项（Sweet 统计口径）已验证可保留；C 项 Piglet Binary 构建、冒烟与本地安装已验证；D 项单轮 A/B 完成率 9/10→7/10 未过护栏、速度收益仅公共通过题 -10.8%（且 output tokens +20.5%），**建议先不合并/不发布 D，扩大样本并排查 `schemelike` 的 pi exited，再决定是否采纳提前阈值**。
+
+### OBS-011 · 通用完成前核对与资源感知/OOM 提示
+
+- **状态**：待观察（代码已改，未发布；未做 FHT 复测）
+- **登记日期**：2026-12-26
+- **改动位置**：
+  - `sweet/harness/extensions/sweet-problem-solving.ts`：新增 `Finishing checks` 提示小节（`sections.sweet_finishing`），要求最终答复前机械核对硬性约束（精确路径/文件名、必需字面量/语法、行数、格式、字段），对变换类任务补负向/不变性测试（无输入无害时字节级不变），不要用单个样例消除歧义，OCR/转写类用独立视角或程序化复核。
+  - `sweet/harness/extensions/sweet-progress.ts`：新增 `Resource-aware execution` 提示，启动并行构建/测试前检查 CPU 与 cgroup 内存限制并按余量限并发；SIGKILL/exit 137/无输出/OOM 时按资源失败处理，降低并发或串行，不重复同样 fan-out。
+  - `sweet/harness/extensions/sweet-tools.ts`：`bash` 工具描述增加资源/并发提醒；结果处理增加 `resourceHint()`，当命令被 SIGKILL/exit 137/输出含 OOM 关键字时在文本和 `structuredContent.output` 写入 `[resource hint]`（超时/中断不误报）。codemode 模式优先读取 structuredContent，提示同步写入后模型才可见。
+  - 测试：`sweet/harness_problem_solving_test.go`、`sweet/performance_guidance_test.go`、`sweet/harness_tool_improvements_test.go` 增加提示内容、资源提示与 `exit 137` 集成断言。
+- **改动前基线（2026-12-26 Sweet-bolt FHT 28 题，OpenKodo `magpie/openkodo/deepseek-v4.1-flash-1214`，每题原始超时）**：
+  - 完成率 22/28（78.57%）；0 分 6 题：`gcode-to-text`、`pytorch-model-cli`、`large-scale-text-editing`、`dna-insert`、`filter-js-from-html`、`make-doom-for-mips`（其中前 3 题预检 1.0、正式 0.0；后 3 题预检/正式均 0.0）。
+  - 其中已定位的通用相关失败：`large-scale-text-editing` 漏 `:wq`/`:x` 字面量；`filter-js-from-html` 5/12 无害 HTML 被重写；`pytorch-model-cli` 单样例无法区分输入归一化；`gcode-to-text` 视觉把 `0` 认成 `o`；`make-doom-for-mips` 并行 GCC 疑 OOM 后改串行导致 900s 超时；`dna-insert` 为 verifier 固定 `insert` 导致重复 `ag` 边界歧义（benchmark/verifier 侧，未改题包）。
+  - 同口径统计字段：每题 reward、agent elapsed、requests、input/output tokens、成本、OOM/SIGKILL 工具结果数与 `[resource hint]` 出现次数；用正式 job `jobs-rs/fht-bolt-formal-{15m,20m,30m}-20261226` 逐题对比。
+- **观察指标（固定口径）**：
+  - 主指标：同 28 题同模型同每题原始超时的 reward 通过率（基线 22/28）；上述 6 道 0 分题是否改善；新增失败是否出现。
+  - 护栏：原本 22 道 reward=1.0 题不退化；请求数/elapsed/output tokens 不显著上升；提示不包含任务名、答案或单题特判；`go test ./...` 全通过；工具输出除资源失败追加 `[resource hint]` 外不改变语义，超时/中断/普通非零退出不误报资源提示。
+- **对比方法**：改动发布/构建后，用同一模型、同一 28 题、每题原始超时重跑 FHT，逐题对比 reward、elapsed、requests、tokens；同时统计工具结果中 `[resource hint]` 命中次数与触发后下一次命令是否降低并发。未形成足够上线后样本前保持“待观察”。
+- **改动后结果**：待观察（本地验证：定向测试 `TestHarnessProblemSolvingProtocolAndSnapshotTool`、`TestHarnessPerformanceGuidance`、`TestToolLayerResourceHintOnExit137`、`TestToolLayerBashTimeoutIsSoft` 均通过；全量 `go test ./...` 通过：`cmd/sweet` 13.444s、`sweet` 55.925s，退出码 0）。
+- **A/B 复测（2026-12-26，28 题，模型 `magpie/openkodo/deepseek-v4.1-flash-1214`，超时 900/1200/1800s，A/B 两组同时跑、共 56 并发；原始结果 `jobs-rs/fht-bolt-ab2-{a,b}-{15m,20m,30m}-20261226`，汇总脚本 `/tmp/sweet-ab/summarize.py`）**：
+  - 旧基线（旧 harness + 旧 verifier，之前 28 并发）：22/28（78.57%），avg agent elapsed 344.8s，avg cost $0.01553，avg input 457,506，avg output 16,613，avg requests 11.31。
+  - A（旧 harness + 新 verifier，本轮新跑）：20/28（71.43%），avg agent elapsed 427.2s，avg cost $0.01496，avg input 300,650，avg output 16,956，avg requests 10.25。
+  - B（新 harness + 新 verifier，本轮新跑）：18/28（64.29%），avg agent elapsed 433.1s，avg cost $0.01372，avg input 289,241，avg output 15,966，avg requests 10.04。
+  - 配对变化 A→B：新通过 `filter-js-from-html`、`tune-mjcf`（+2）；失去 `chess-best-move`、`dna-insert`、`mailman`、`merge-diff-arc-agi-task`（-4）；净 -2/28。B 相比旧基线净 -4；A 相比旧基线也 -2，说明本轮 56 并发和单轮模型随机波动占很大比重。
+  - 目标失败题观察：`filter-js-from-html` B 通过（A 0→B 1）；`gcode-to-text`、`large-scale-text-editing` A/B 均通过（旧基线 0）；`pytorch-model-cli`、`make-doom-for-mips` A/B 仍为 0；`dna-insert` 新 verifier 已证明有效（A 通过），B 失败是模型输出引物本身不满足插入/退火约束，不是 verifier 回退。
+  - 环境/提示噪声：B 的 `merge-diff-arc-agi-task` verifier 明确失败于 `dpkg was interrupted` + 缺少 `curl`/`uvx`；A adaptive 出现 10 次 dpkg interrupted；`filter-js` verifier 因本地连接重试耗时约 1197–1458s；B 仅在 `adaptive-rejection-sampler` 出现 10 次 `[resource hint]`，对照 trace 是模型命令 `pkill -9 -f 'dpkg'` 误杀自身 shell 的 SIGKILL（并非 OOM），说明 `resourceHint` 对非 OOM 的 SIGKILL 存在误报空间。
+  - 结论：本轮**没有观察到提升**，B 相对 A 和旧基线均为下降（-2、-4）；但 A 本身也下降、并发环境噪声明显、配对 4 失 2 得在单轮不具统计显著性，且新提示为通用规则、无题名/答案特判，**不支持“过拟合”判断，也不能确认真实退化**。建议先在低并发（28）同条件重复 A/B，或回滚新提示做对照；当前保留为待观察，不发布。
+- **B 并发 5 复测（2026-12-26，B=新 harness+新 verifier，只跑 B；A 用旧基线；15m→20m→30m 顺序运行，每组 `--n-concurrent 5`，全局并发 ≤5；同模型同每题原始超时；结果 `jobs-rs/fht-bolt-b-c5-{15m,20m,30m}-20261226`）**：
+  - B：23/28（82.14%），旧基线 22/28（78.57%），净 +1 题（+3.57pp）；avg agent elapsed 267.2s（旧基线 344.8s），avg cost $0.02002（$0.01553），avg input 578,688（457,506），avg output 18,941（16,613），avg requests 12.96（11.31）；无 AgentTimeoutError，dpkg interrupted 0（旧基线 10）。
+  - 逐题变化：新增通过 `dna-insert`、`large-scale-text-editing`；失去 `chess-best-move`；其余与旧基线一致（`gcode-to-text`、`pytorch-model-cli`、`filter-js-from-html`、`make-doom-for-mips` 仍 0 分）。
+  - 归因：`dna-insert` 改善很大程度来自新 verifier（旧基线受硬编码边界歧义影响 0 分；新 verifier 已单独验证可接受合法等价引物）；`large-scale-text-editing` 改善可能来自新提示与低并发稳定性；`chess-best-move` 丢失是模型只输出 `e2e4`、少 `g2g4` 的单次输出错误；`gcode-to-text`（3.76M input / 105k output、$0.1009）仍把 `3` 读成 `S`，`filter-js-from-html` 仍改坏 clean HTML，`pytorch-model-cli` 仍选错归一化，`make-doom-for-mips` frame 测试通过但 `test_vm_execution` 断言失败，说明通用提示尚未解决这些目标问题。
+  - 结论：B@5 相对旧基线为 **小幅提升（+1 题，23 vs 22）**，但改善主要来自 verifier 修复、低并发稳定性和单题波动；没有过拟合迹象（仍无题名/答案特判，目标难题多数未改善），但只有单轮且旧基线是 28 并发而 B 是 5 并发，不能把 +1 全归因于新 harness；建议保持待观察，发布前在同并发下再重复一轮或扩大样本。

@@ -27,6 +27,10 @@ func TestHarnessPerformanceGuidance(t *testing.T) {
 		"stop when the result proves success",
 		"For browser inspection prefer compact page.evaluate JSON/text",
 		"screenshot only when canvas/visual layout",
+		"Resource-aware execution",
+		"/sys/fs/cgroup/memory.max",
+		"do not retry the same fan-out",
+		"reduce parallelism or run sequentially",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("sweet-progress.ts lost guidance %q", want)
@@ -46,6 +50,9 @@ func TestHarnessPerformanceGuidance(t *testing.T) {
 		"omit -count=1 while iterating",
 		"run the full suite once at the end",
 		"Never rerun an unchanged full test or build",
+		"Before launching parallel builds or test workers",
+		"[resource hint]",
+		"lower build/test parallelism",
 	} {
 		if !strings.Contains(string(toolsSource), want) {
 			t.Fatalf("sweet-tools.ts lost background-wait guidance %q", want)

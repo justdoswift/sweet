@@ -36,6 +36,13 @@ const STOPPING_GUIDANCE = [
 	"- If a time limit is given, reserve the final 20% for writing the required output and summarizing. If you are blocked or close to the limit, deliver the best current result and state plainly what is missing.",
 ].join("\n");
 
+const RESOURCE_GUIDANCE = [
+	"## Resource-aware execution",
+	"",
+	"- Before launching parallel builds, test workers, or batch subprocesses, check available CPUs and memory/cgroup limits (for example `nproc` and `/sys/fs/cgroup/memory.max` on Linux) and size concurrency to fit with headroom. Do not launch dozens of compilers or workers in a small container.",
+	"- If a command is killed by SIGKILL or exit 137, disappears with no output, or reports out-of-memory, treat it as a resource failure: do not retry the same fan-out; reduce parallelism or run sequentially, then continue.",
+].join("\n");
+
 // Batching guidance keeps independent read-only checks in one model-tool
 // round trip instead of one tiny codemode call per reply. Behavior still has
 // to be validated with a real model; correctness comes before round trips.
@@ -92,7 +99,7 @@ export default function (pi: any) {
 			sentThresholds.clear();
 			const sections = event?.systemPromptOptions?.sections;
 			if (!sections) return;
-			sections.sweet_progress = PROGRESS_GUIDANCE + "\n\n" + STOPPING_GUIDANCE + "\n\n" + BATCHING_GUIDANCE;
+			sections.sweet_progress = PROGRESS_GUIDANCE + "\n\n" + STOPPING_GUIDANCE + "\n\n" + RESOURCE_GUIDANCE + "\n\n" + BATCHING_GUIDANCE;
 			if (budget > 0) sections.sweet_time_budget = timeBudgetGuidance(budget);
 		});
 	} catch {

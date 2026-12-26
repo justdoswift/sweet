@@ -395,6 +395,13 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	}
 }
 
+function resourceHint(run: ShellRun): string | undefined {
+	if (run.timedOut || run.aborted) return undefined;
+	const killed = run.signal === "SIGKILL" || run.exitCode === 137 || (run.exitCode !== 0 && /\b(?:Killed|Out of memory|Cannot allocate memory|OOM)\b/i.test(run.output));
+	if (!killed) return undefined;
+	return "[resource hint] process was killed, which often means memory exhaustion (OOM) in a constrained container. Check available CPU/memory (nproc; /sys/fs/cgroup/memory.max) and lower build/test parallelism or run sequentially before retrying.";
+}
+
 function formatSeconds(s: number): string {
 	return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
 }
@@ -436,6 +443,7 @@ function bashTool() {
 			`bash stops a foreground command after ${DEFAULT_TIMEOUT_S}s by default; start long-running services in the background and they keep running after the call returns.`,
 			`Use tools.bash({command, background: true}) for commands that may take more than about 20s (builds, tests, releases, CI/Jenkins waits). It returns pid, log_path and status_path immediately. Do other independent work, then check each job at most once in a single short bash call (cat status_path; tail log_path); start all independent jobs first and check them together. Never wait with multi-minute sleep or polling loops (sleep 250, while kill -0, for i in $(seq ...)): do not wrap long commands in for/while sleep polling loops. Keep any explicit foreground wait under about 20s per call (sleep <= 20); if a loop is unavoidable, use an interval of at least 20s and one bounded pass rather than rapid polling.`,
 			`When iterating on edits, run only the affected tests/packages and keep caches enabled (for Go omit -count=1 while iterating); run the full suite once at the end on the final tree. Never rerun an unchanged full test or build after formatting, docs, or git-status checks.`,
+			`Before launching parallel builds or test workers, check available CPU/memory and cap concurrency to fit with headroom; if a command is killed by SIGKILL or exit 137 without output, assume OOM and reduce parallelism or run sequentially before retrying.`,
 		],
 		parameters: bashSchema,
 		outputSchema: bashOutputSchema,
@@ -541,6 +549,9 @@ function bashTool() {
 						: `[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or start it detached with background: true (or nohup CMD > /tmp/NAME.log 2>&1 &) and check status/log once later.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
+			const resource = resourceHint(run);
+			if (resource) notes.push(resource);
+			const structuredOutput = resource ? (rawOutput.trim() === "" ? resource : rawOutput.replace(/\n+$/, "") + "\n" + resource) : rawOutput;
 			if (budgetNote && !run.timedOut) notes.push(budgetNote);
 			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
 			const body = output.trim() === "" ? "(no output)" : output.replace(/\n+$/, "");
@@ -548,7 +559,7 @@ function bashTool() {
 			const structuredContent = run.aborted
 				? undefined
 				: {
-						output: rawOutput,
+						output: structuredOutput,
 						truncated,
 						...(truncated && fullPath ? { full_output_path: fullPath } : {}),
 						exit_code: run.timedOut ? -1 : (run.exitCode ?? -1),

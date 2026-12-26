@@ -15,6 +15,16 @@ const PROBLEM_SOLVING_GUIDANCE = [
   "- Preserve quality: no speculative behavior changes, cover the real edge cases with regression tests, run the relevant checks and full test suite, and report what was verified.",
 ].join("\n");
 
+const FINISH_CHECK_GUIDANCE = [
+  "## Finishing checks",
+  "",
+  "- Before your final answer, re-read the task's explicit requirements and mechanically check each one against the deliverable: exact filenames and paths, required syntax or literal tokens (a missing prefix/suffix or quoting difference can fail a strict checker), line counts, formats, and required fields. Functional equivalence is not enough when the task requires a literal form.",
+  "- Verify with the requested runner and format, not a proxy. For transformations, test invariants and negative cases: unrelated or benign inputs must stay unchanged (byte-for-byte when preservation is required), and edge or boundary cases must match the specification.",
+  "- Do not rely on a single example when multiple interpretations produce the same result on it; resolve ambiguity from model/training code, schemas, documentation, or multiple representative samples.",
+  "- For transcription or extraction from images or ambiguous text, cross-check ambiguous characters and fields with a second independent view or a programmatic check before finalizing.",
+  "- If a check fails, fix the deliverable and re-check once; do not report success based only on your earlier reasoning.",
+].join("\n");
+
 function run(cmd: string, args: string[], cwd: string): string {
   try {
     const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", timeout: 4000, maxBuffer: 2 * 1024 * 1024 });
@@ -116,7 +126,10 @@ export default function sweetProblemSolving(pi: any) {
     if (typeof pi?.on === "function") {
       pi.on("before_agent_start", (event: any) => {
         const s = event?.systemPromptOptions?.sections;
-        if (s) s.sweet_problem_solving = PROBLEM_SOLVING_GUIDANCE;
+        if (s) {
+          s.sweet_problem_solving = PROBLEM_SOLVING_GUIDANCE;
+          s.sweet_finishing = FINISH_CHECK_GUIDANCE;
+        }
       });
     }
     if (typeof pi?.registerTool === "function") {
