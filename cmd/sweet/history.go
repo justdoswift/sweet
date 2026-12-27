@@ -91,9 +91,12 @@ func (h *historyRestorer) feed(rm json.RawMessage) {
 			t.maybeSpillTranscript()
 		}
 	}
-	var m historyMessage
-	if json.Unmarshal(rm, &m) != nil {
-		return
+	m, ok := scanHistoryMessage(rm)
+	if !ok {
+		m = historyMessage{}
+		if json.Unmarshal(rm, &m) != nil {
+			return
+		}
 	}
 	switch m.Role {
 	case "note":
@@ -231,18 +234,47 @@ func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int
 	byID := map[string]int{}
 	reader := bufio.NewReaderSize(f, 256*1024)
 	var offset int64
+	var headBuf [512]byte
 	for {
-		line, readErr := reader.ReadBytes('\n')
-		lineLen := int64(len(line))
+		lineLen := int64(0)
+		headLen := 0
+		var readErr error
+		for {
+			frag, err := reader.ReadSlice('\n')
+			if len(frag) > 0 {
+				if headLen < len(headBuf) {
+					n := copy(headBuf[headLen:], frag)
+					headLen += n
+				}
+				lineLen += int64(len(frag))
+			}
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			readErr = err
+			break
+		}
 		if lineLen > 0 {
-			trimmed := bytes.TrimSpace(line)
+			trimmed := bytes.TrimSpace(headBuf[:headLen])
 			if len(trimmed) > 0 {
 				var e struct {
 					Type     string `json:"type"`
 					ID       string `json:"id"`
 					ParentID string `json:"parentId"`
 				}
-				if json.Unmarshal(trimmed, &e) == nil && e.Type != "" && e.Type != "session" {
+				parsed := false
+				if typ, id, parentID, ok := parseSessionMetaPrefix(trimmed); ok {
+					e.Type, e.ID, e.ParentID = typ, id, parentID
+					parsed = true
+				} else if lineLen <= int64(len(headBuf)) {
+					parsed = json.Unmarshal(trimmed, &e) == nil
+				} else {
+					full := make([]byte, int(lineLen))
+					if n, err := f.ReadAt(full, offset); err == nil || n == len(full) {
+						parsed = json.Unmarshal(bytes.TrimSpace(full[:n]), &e) == nil
+					}
+				}
+				if parsed && e.Type != "" && e.Type != "session" {
 					byID[e.ID] = len(entries)
 					entries = append(entries, sessionFileMeta{typ: e.Type, parentID: e.ParentID, offset: offset, length: lineLen})
 				}
@@ -297,13 +329,21 @@ func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int
 			if err != nil && n <= 0 {
 				continue
 			}
-			var line struct {
-				Message json.RawMessage `json:"message"`
+			raw := bytes.TrimSpace(buf[:n])
+			msg, ok := topLevelMessageValue(raw)
+			if !ok {
+				var line struct {
+					Message json.RawMessage `json:"message"`
+				}
+				if json.Unmarshal(raw, &line) != nil {
+					continue
+				}
+				msg = line.Message
 			}
-			if json.Unmarshal(bytes.TrimSpace(buf[:n]), &line) != nil || len(line.Message) == 0 {
+			if len(msg) == 0 {
 				continue
 			}
-			fn(line.Message)
+			fn(msg)
 			count++
 		case "compaction":
 			fn(json.RawMessage(`{"role":"note","content":"上下文已压缩，之前的记录仍可查看"}`))
@@ -319,7 +359,7 @@ func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int
 func sessionFileHistory(path, leafID string) []json.RawMessage {
 	var out []json.RawMessage
 	streamSessionFileHistory(path, leafID, func(raw json.RawMessage) {
-		out = append(out, raw)
+		out = append(out, append(json.RawMessage(nil), raw...))
 	})
 	return out
 }
