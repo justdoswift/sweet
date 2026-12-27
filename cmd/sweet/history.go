@@ -39,6 +39,7 @@ type historyRestorer struct {
 	t          *tui
 	positions  map[string]historyCallPos
 	sinceSpill int
+	quiet      bool
 }
 
 func newHistoryRestorer(t *tui) *historyRestorer {
@@ -84,7 +85,7 @@ func parseHistoryContent(raw json.RawMessage) (string, int, []toolCall) {
 
 func (h *historyRestorer) feed(rm json.RawMessage) {
 	t := h.t
-	if transcriptSpillBudget > 0 {
+	if !h.quiet && transcriptSpillBudget > 0 {
 		h.sinceSpill += len(rm)
 		if h.sinceSpill >= transcriptSpillBudget/4 {
 			h.sinceSpill = 0
@@ -140,29 +141,29 @@ func (h *historyRestorer) feed(rm json.RawMessage) {
 				}
 			}
 		}
-		if m.StopReason == "stop" && len(calls) == 0 {
+		if !h.quiet && m.StopReason == "stop" && len(calls) == 0 {
 			// Mirror a live normal finish: an omitted final checklist write
 			// must not come back as unfinished work after reopening.
 			t.completeChecklist()
 		}
-		if m.Usage != nil && m.Usage.TotalTokens > 0 {
+		if !h.quiet && m.Usage != nil && m.Usage.TotalTokens > 0 {
 			t.tokens = m.Usage.TotalTokens
 		}
-		if m.StopReason != "aborted" && m.StopReason != "error" {
+		if !h.quiet && m.StopReason != "aborted" && m.StopReason != "error" {
 			if n := contextTokenCount(m.Usage); n > 0 {
 				t.contextTokens = n
 				t.contextKnown = true
 			}
 		}
 	case "toolResult":
-		if m.ToolName == "checklist" && !m.IsError {
+		if !h.quiet && m.ToolName == "checklist" && !m.IsError {
 			if items, ok := parseChecklistPayload(m.Details); ok {
 				t.applyChecklist(items)
 			}
 		}
 		// In Sweet's default codemode environment the checklist is a nested
 		// call recorded on the parent tool result's nestedCalls list.
-		if len(m.NestedCalls) > 0 && !m.IsError {
+		if !h.quiet && len(m.NestedCalls) > 0 && !m.IsError {
 			var nested struct {
 				Calls []struct {
 					Name      string          `json:"name"`
@@ -193,10 +194,12 @@ func (h *historyRestorer) finish() {
 	// A fully completed checklist is no longer a live task and should not
 	// reappear when a session is reopened. Incomplete lists still resume so
 	// unfinished work remains visible.
-	if done, total := checklistCounts(t.checklist); total > 0 && done == total {
+	if done, total := checklistCounts(t.checklist); !h.quiet && total > 0 && done == total {
 		t.applyChecklist(nil)
 	}
-	t.maybeSpillTranscript()
+	if !h.quiet {
+		t.maybeSpillTranscript()
+	}
 }
 
 // restoreHistory replays a saved Pi conversation into the transcript so
@@ -213,23 +216,13 @@ func (t *tui) restoreHistory(raw []json.RawMessage) {
 
 type sessionFileMeta struct {
 	typ      string
+	role     string
 	parentID string
 	offset   int64
 	length   int64
 }
 
-// streamSessionFileHistory reads a Pi session JSONL file and calls fn for
-// every message on the active branch, in order, including the turns a
-// compaction folded out of the model context. It scans the file twice—first
-// for lightweight entry metadata and offsets, then for the chain's messages—
-// so memory use stays proportional to the active branch rather than the whole
-// file size. It returns the number of messages fed.
-func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
+func scanSessionFile(f *os.File) ([]sessionFileMeta, map[string]int) {
 	var entries []sessionFileMeta
 	byID := map[string]int{}
 	reader := bufio.NewReaderSize(f, 256*1024)
@@ -275,8 +268,12 @@ func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int
 					}
 				}
 				if parsed && e.Type != "" && e.Type != "session" {
+					role := ""
+					if e.Type == "message" {
+						role = parseMessageRolePrefix(headBuf[:headLen])
+					}
 					byID[e.ID] = len(entries)
-					entries = append(entries, sessionFileMeta{typ: e.Type, parentID: e.ParentID, offset: offset, length: lineLen})
+					entries = append(entries, sessionFileMeta{typ: e.Type, role: role, parentID: e.ParentID, offset: offset, length: lineLen})
 				}
 			}
 			offset += lineLen
@@ -285,23 +282,24 @@ func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int
 			break
 		}
 	}
+	return entries, byID
+}
+
+func activeSessionChain(entries []sessionFileMeta, byID map[string]int, leafID string) []int {
 	if len(entries) == 0 {
-		return 0
+		return nil
 	}
-	// Walk from the active leaf back to the root. The leaf comes from Pi's
-	// get_tree; the last line of the file can belong to another branch. Keep
-	// only the chain so branches off it are not shown.
 	idx := len(entries) - 1
 	if leafID != "" {
 		if i, ok := byID[leafID]; ok {
 			idx = i
 		}
 	}
-	var chain []int
+	var rev []int
 	seen := map[int]bool{}
 	for idx >= 0 && idx < len(entries) && !seen[idx] {
 		seen[idx] = true
-		chain = append(chain, idx)
+		rev = append(rev, idx)
 		parentID := entries[idx].parentID
 		if parentID == "" {
 			break
@@ -312,43 +310,76 @@ func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int
 		}
 		idx = next
 	}
+	chain := make([]int, 0, len(rev))
+	for i := len(rev) - 1; i >= 0; i-- {
+		chain = append(chain, rev[i])
+	}
+	return chain
+}
+
+func readSessionEntry(f *os.File, e sessionFileMeta, buf []byte) (json.RawMessage, []byte, bool) {
+	if e.length <= 0 {
+		return nil, buf, false
+	}
+	if cap(buf) < int(e.length) {
+		buf = make([]byte, e.length)
+	}
+	buf = buf[:e.length]
+	n, err := f.ReadAt(buf, e.offset)
+	if err != nil && n <= 0 {
+		return nil, buf, false
+	}
+	if e.typ == "compaction" {
+		return json.RawMessage(`{"role":"note","content":"上下文已压缩，之前的记录仍可查看"}`), buf, true
+	}
+	raw := bytes.TrimSpace(buf[:n])
+	msg, ok := topLevelMessageValue(raw)
+	if !ok {
+		var line struct {
+			Message json.RawMessage `json:"message"`
+		}
+		if json.Unmarshal(raw, &line) != nil {
+			return nil, buf, false
+		}
+		msg = line.Message
+	}
+	if len(msg) == 0 {
+		return nil, buf, false
+	}
+	return msg, buf, true
+}
+
+// streamSessionFileHistory reads a Pi session JSONL file and calls fn for
+// every message on the active branch, in order, including the turns a
+// compaction folded out of the model context. It scans the file twice—first
+// for lightweight entry metadata and offsets, then for the chain's messages—
+// so memory use stays proportional to the active branch rather than the whole
+// file size. It returns the number of messages fed.
+func streamSessionFileHistory(path, leafID string, fn func(json.RawMessage)) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	entries, byID := scanSessionFile(f)
+	if len(entries) == 0 {
+		return 0
+	}
+	chain := activeSessionChain(entries, byID, leafID)
 	count := 0
 	var buf []byte
-	for i := len(chain) - 1; i >= 0; i-- {
-		e := entries[chain[i]]
-		switch e.typ {
-		case "message":
-			if e.length <= 0 {
-				continue
-			}
-			if cap(buf) < int(e.length) {
-				buf = make([]byte, e.length)
-			}
-			buf = buf[:e.length]
-			n, err := f.ReadAt(buf, e.offset)
-			if err != nil && n <= 0 {
-				continue
-			}
-			raw := bytes.TrimSpace(buf[:n])
-			msg, ok := topLevelMessageValue(raw)
-			if !ok {
-				var line struct {
-					Message json.RawMessage `json:"message"`
-				}
-				if json.Unmarshal(raw, &line) != nil {
-					continue
-				}
-				msg = line.Message
-			}
-			if len(msg) == 0 {
-				continue
-			}
-			fn(msg)
-			count++
-		case "compaction":
-			fn(json.RawMessage(`{"role":"note","content":"上下文已压缩，之前的记录仍可查看"}`))
-			count++
+	for _, idx := range chain {
+		e := entries[idx]
+		if e.typ != "message" && e.typ != "compaction" {
+			continue
 		}
+		msg, next, ok := readSessionEntry(f, e, buf)
+		buf = next
+		if !ok {
+			continue
+		}
+		fn(msg)
+		count++
 	}
 	return count
 }

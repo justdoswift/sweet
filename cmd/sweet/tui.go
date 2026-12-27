@@ -312,6 +312,8 @@ type tui struct {
 	branch         string
 	scroll         int
 	scrollTotal    int // transcript lines at the last frame, for anchoring a scrolled viewport
+	scrollMax      int // maximum scroll at the last frame
+	historyLoader  *sessionHistoryLoader
 
 	showTools          bool // show tool-call summary rows; off by default (persisted via /tools)
 	autoCompactPercent int  // 0 disables; otherwise auto-compact when context usage is above this percent
@@ -596,13 +598,9 @@ func (t *tui) loadState() {
 			leafID = *tree.LeafID
 		}
 	}
-	if t.sessionFile != "" {
-		h := newHistoryRestorer(t)
-		if streamSessionFileHistory(t.sessionFile, leafID, h.feed) > 0 {
-			h.finish()
-			t.loadSlashCommands()
-			return
-		}
+	if t.sessionFile != "" && t.loadSessionFileHistory(t.sessionFile, leafID) {
+		t.loadSlashCommands()
+		return
 	}
 	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_messages"}); err == nil && resp.Success {
 		var data struct {
@@ -3311,6 +3309,7 @@ func (t *tui) buildFrame() *frameOutput {
 	if w < 24 || h < 6 {
 		return nil
 	}
+	t.maybeLoadOlderHistory()
 	left, contentW := contentGeometry(w)
 	// The composer is one framed field: a border on each side, one cell of
 	// padding, then the wrapped input.
@@ -3427,6 +3426,7 @@ func (t *tui) buildFrame() *frameOutput {
 	if total > transH {
 		maxScroll = total - transH
 	}
+	t.scrollMax = maxScroll
 	if t.scroll > maxScroll {
 		t.scroll = maxScroll
 	}

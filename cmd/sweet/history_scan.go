@@ -110,6 +110,97 @@ func skipJSONValue(b []byte, i int) (int, bool) {
 	}
 }
 
+// parseMessageRolePrefix extracts the role from the top-level message object
+// near the start of a session JSONL line. It tolerates a truncated prefix.
+func parseMessageRolePrefix(prefix []byte) string {
+	b := bytes.TrimSpace(prefix)
+	if len(b) < 2 || b[0] != '{' {
+		return ""
+	}
+	i := skipJSONWS(b, 1)
+	for i < len(b) {
+		if b[i] == '}' || b[i] != '"' {
+			return ""
+		}
+		kend, ok := skipJSONString(b, i)
+		if !ok {
+			return ""
+		}
+		var key string
+		if json.Unmarshal(b[i:kend], &key) != nil {
+			return ""
+		}
+		i = skipJSONWS(b, kend)
+		if i >= len(b) || b[i] != ':' {
+			return ""
+		}
+		i = skipJSONWS(b, i+1)
+		if key == "message" {
+			if i >= len(b) || b[i] != '{' {
+				return ""
+			}
+			return parseObjectRolePrefix(b[i:])
+		}
+		next, ok := skipJSONValue(b, i)
+		if !ok {
+			return ""
+		}
+		i = skipJSONWS(b, next)
+		if i < len(b) && b[i] == ',' {
+			i = skipJSONWS(b, i+1)
+		}
+	}
+	return ""
+}
+
+func parseObjectRolePrefix(b []byte) string {
+	if len(b) < 2 || b[0] != '{' {
+		return ""
+	}
+	i := skipJSONWS(b, 1)
+	for i < len(b) {
+		if b[i] == '}' || b[i] != '"' {
+			return ""
+		}
+		kend, ok := skipJSONString(b, i)
+		if !ok {
+			return ""
+		}
+		var key string
+		if json.Unmarshal(b[i:kend], &key) != nil {
+			return ""
+		}
+		i = skipJSONWS(b, kend)
+		if i >= len(b) || b[i] != ':' {
+			return ""
+		}
+		i = skipJSONWS(b, i+1)
+		if key == "role" {
+			if i >= len(b) || b[i] != '"' {
+				return ""
+			}
+			rend, ok := skipJSONString(b, i)
+			if !ok {
+				return ""
+			}
+			var role string
+			if json.Unmarshal(b[i:rend], &role) != nil {
+				return ""
+			}
+			return role
+		}
+		next, ok := skipJSONValue(b, i)
+		if !ok {
+			return ""
+		}
+		i = skipJSONWS(b, next)
+		if i < len(b) && b[i] == ',' {
+			i = skipJSONWS(b, i+1)
+		}
+	}
+	return ""
+}
+
 // parseSessionMetaPrefix extracts top-level type, id and parentId from the
 // beginning of a session JSONL line without parsing the whole (possibly
 // multi-megabyte) message payload. It returns ok=false when the three fields

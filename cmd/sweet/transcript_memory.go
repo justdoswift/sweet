@@ -229,6 +229,10 @@ func (t *tui) itemVisibleLines(it *item, idx, width int, expand bool) []sweet.Li
 }
 
 func (t *tui) resetTranscriptMemory() {
+	if t.historyLoader != nil {
+		t.historyLoader.close()
+		t.historyLoader = nil
+	}
 	if t.spillFile != nil {
 		_ = t.spillFile.Close()
 		t.spillFile = nil
