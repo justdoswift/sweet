@@ -590,7 +590,7 @@ func (t *tui) loadState() {
 	// session file for the whole active branch so a reopened session can be
 	// scrolled back through the turns compaction folded away.
 	leafID := ""
-	if resp, err := t.client.Call(ctx, map[string]any{"type": "get_tree"}); err == nil && resp.Success {
+	if resp, err := t.client.CallLeafID(ctx); err == nil && resp.Success {
 		var tree struct {
 			LeafID *string `json:"leafId"`
 		}

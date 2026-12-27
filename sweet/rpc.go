@@ -149,8 +149,9 @@ type Client struct {
 	writeMu sync.Mutex
 	nextID  atomic.Int64
 
-	pendingMu sync.Mutex
-	pending   map[string]chan Record
+	pendingMu   sync.Mutex
+	pending     map[string]chan Record
+	pendingLeaf map[string]bool
 
 	done          chan struct{}
 	closed        atomic.Bool
@@ -224,10 +225,11 @@ func (c *Client) StderrText() string {
 // of a Pi process; tests use in-memory pipes with a fake Pi.
 func newClient(in io.WriteCloser, out io.Reader) *Client {
 	c := &Client{
-		in:      in,
-		events:  make(chan Record, 4096),
-		pending: map[string]chan Record{},
-		done:    make(chan struct{}),
+		in:          in,
+		events:      make(chan Record, 4096),
+		pending:     map[string]chan Record{},
+		pendingLeaf: map[string]bool{},
+		done:        make(chan struct{}),
 	}
 	go c.readLoop(out)
 	return c
@@ -238,17 +240,155 @@ func (c *Client) readLoop(out io.Reader) {
 	defer c.failPending()
 	reader := bufio.NewReaderSize(out, 64*1024)
 	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			line = bytes.TrimRight(line, "\r\n")
-			if len(line) > 0 {
-				c.handle(line)
+		var buf []byte
+		var scanner leafIDScanner
+		leafOnly := false
+		id := ""
+		for {
+			frag, err := reader.ReadSlice('\n')
+			if len(frag) > 0 {
+				if leafOnly {
+					scanner.feed(frag)
+				} else {
+					buf = append(buf, frag...)
+					if err == bufio.ErrBufferFull && len(buf) == len(frag) {
+						if rid := responseIDFromPrefix(buf); rid != "" && c.isLeafOnly(rid) {
+							leafOnly = true
+							id = rid
+							scanner.feed(buf)
+							buf = nil
+						}
+					}
+				}
 			}
-		}
-		if err != nil {
-			return
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			if leafOnly {
+				if line := leafOnlyResponseLine(id, scanner.value(), scanner.hasLeafID()); len(line) > 0 {
+					c.handle(line)
+				}
+			} else {
+				line := bytes.TrimRight(buf, "\r\n")
+				if len(line) > 0 {
+					c.handle(line)
+				}
+			}
+			if err != nil {
+				return
+			}
+			break
 		}
 	}
+}
+
+func (c *Client) isLeafOnly(id string) bool {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	return c.pendingLeaf[id]
+}
+
+func responseIDFromPrefix(prefix []byte) string {
+	key := []byte("\"id\":")
+	i := bytes.Index(prefix, key)
+	if i < 0 {
+		return ""
+	}
+	i += len(key)
+	for i < len(prefix) && (prefix[i] == ' ' || prefix[i] == '\t') {
+		i++
+	}
+	if i >= len(prefix) || prefix[i] != '"' {
+		return ""
+	}
+	i++
+	start := i
+	for i < len(prefix) && prefix[i] != '"' {
+		i++
+	}
+	if i >= len(prefix) {
+		return ""
+	}
+	return string(prefix[start:i])
+}
+
+type leafIDScanner struct {
+	tail  []byte
+	id    string
+	found bool
+}
+
+func (s *leafIDScanner) feed(chunk []byte) {
+	data := chunk
+	if len(s.tail) > 0 {
+		joined := make([]byte, 0, len(s.tail)+len(chunk))
+		joined = append(joined, s.tail...)
+		joined = append(joined, chunk...)
+		data = joined
+	}
+	key := []byte("\"leafId\"")
+	off := 0
+	for {
+		i := bytes.Index(data[off:], key)
+		if i < 0 {
+			break
+		}
+		i += off
+		j := i + len(key)
+		for j < len(data) && (data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r') {
+			j++
+		}
+		if j < len(data) && data[j] == ':' {
+			j++
+			for j < len(data) && (data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r') {
+				j++
+			}
+			if j < len(data) {
+				if data[j] == '"' {
+					k := j + 1
+					for k < len(data) {
+						if data[k] == '\\' {
+							k += 2
+							continue
+						}
+						if data[k] == '"' {
+							s.id = string(data[j+1 : k])
+							s.found = true
+							break
+						}
+						k++
+					}
+				} else if bytes.HasPrefix(data[j:], []byte("null")) {
+					s.id = ""
+					s.found = true
+				}
+			}
+		}
+		off = i + len(key)
+		if off >= len(data) {
+			break
+		}
+	}
+	if len(data) > 128 {
+		s.tail = append(s.tail[:0], data[len(data)-128:]...)
+	} else {
+		s.tail = append(s.tail[:0], data...)
+	}
+}
+
+func (s *leafIDScanner) value() string   { return s.id }
+func (s *leafIDScanner) hasLeafID() bool { return s.found }
+
+func leafOnlyResponseLine(id, leafID string, found bool) []byte {
+	var leaf any
+	if found && leafID != "" {
+		leaf = leafID
+	}
+	line, _ := json.Marshal(map[string]any{
+		"id": id, "type": "response", "command": "get_tree", "success": true,
+		"data": map[string]any{"leafId": leaf},
+	})
+	return line
 }
 
 func (c *Client) handle(line []byte) {
@@ -265,6 +405,7 @@ func (c *Client) handle(line []byte) {
 		ch, ok := c.pending[rec.ID]
 		if ok {
 			delete(c.pending, rec.ID)
+			delete(c.pendingLeaf, rec.ID)
 		}
 		c.pendingMu.Unlock()
 		if ok {
@@ -283,6 +424,7 @@ func (c *Client) failPending() {
 	c.pendingMu.Lock()
 	pending := c.pending
 	c.pending = map[string]chan Record{}
+	c.pendingLeaf = map[string]bool{}
 	c.pendingMu.Unlock()
 	for _, ch := range pending {
 		close(ch)
@@ -292,6 +434,17 @@ func (c *Client) failPending() {
 // Call sends one command and waits for the response carrying its id. Other
 // commands may be in flight: responses are matched by id, not by order.
 func (c *Client) Call(ctx context.Context, command map[string]any) (Record, error) {
+	return c.call(ctx, command, false)
+}
+
+// CallLeafID asks Pi for the session tree but keeps only its leafId. The tree
+// can be tens of megabytes on a long session, so the response is scanned as
+// it streams instead of being decoded into a Record.
+func (c *Client) CallLeafID(ctx context.Context) (Record, error) {
+	return c.call(ctx, map[string]any{"type": "get_tree"}, true)
+}
+
+func (c *Client) call(ctx context.Context, command map[string]any, leafOnly bool) (Record, error) {
 	id := "sweet-" + strconv.FormatInt(c.nextID.Add(1), 10)
 	payload := make(map[string]any, len(command)+1)
 	for k, v := range command {
@@ -305,6 +458,9 @@ func (c *Client) Call(ctx context.Context, command map[string]any) (Record, erro
 	ch := make(chan Record, 1)
 	c.pendingMu.Lock()
 	c.pending[id] = ch
+	if leafOnly {
+		c.pendingLeaf[id] = true
+	}
 	c.pendingMu.Unlock()
 
 	c.writeMu.Lock()
@@ -313,6 +469,7 @@ func (c *Client) Call(ctx context.Context, command map[string]any) (Record, erro
 	if err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
+		delete(c.pendingLeaf, id)
 		c.pendingMu.Unlock()
 		return Record{}, err
 	}
@@ -326,6 +483,7 @@ func (c *Client) Call(ctx context.Context, command map[string]any) (Record, erro
 	case <-ctx.Done():
 		c.pendingMu.Lock()
 		delete(c.pending, id)
+		delete(c.pendingLeaf, id)
 		c.pendingMu.Unlock()
 		return Record{}, ctx.Err()
 	case <-c.done:
