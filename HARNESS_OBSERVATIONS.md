@@ -286,3 +286,13 @@
 - **改动前基线**：OBS-005 记录的 egolite 生产形态（codemode-only，5 次 A/B，墙钟均值 30.25s、请求均值 27.35、egolite 均值 5.8）。
 - **对比方法**：发布后按同口径（同模型、同任务、原始超时）对比浏览器相关任务的请求数/耗时/触发 `skills get` 次数；样本不足前保持“待观察”。
 - **本地验证**：`go test ./sweet -run 'TestHarnessPerformanceGuidance|TestHarnessBrowserAndComputerTools'` 通过（3.311s）。
+
+## 2026-12-27 sweet-blood Blood 原生 Sweet Harness 第一批
+
+- 改动位置：sweet-blood/pi-blood-src/src/sweet_harness.blood、agent.blood、provider.blood、openai.blood、workspace_snapshot.blood、builtin.blood
+- 观察内容：sweet-identity UA、sweet-reasoning/sweet-progress/sweet-problem-solving system 段落、tool result 后的 Progress check/Time check 末尾 system 提醒、workspace_snapshot 原生工具。
+- 改动前基线：pi-blood 无 Sweet Harness，提醒若走 Message.System 会被合并进开头 system prompt；sweet-bolt 由 TS harness 注入末尾独立 system。
+- 固定口径：同一模型 magpie/vercel/deepseek/deepseek-v4.1-flash-1214、同一 prompt、本地 127.0.0.1 抓包代理；比较 messages roles、提醒文本、UA、tools。
+- 当前对比：pi-blood 与 sweet-bolt 均为 system,user,assistant,tool,system，提醒 432 字符完全一致；UA 差 bun/1.5.1 运行时段；tools 列表差 codemode vs grep/find 直接工具。
+- 护栏指标：workspace_snapshot isError=false；system prompt 5 个 sweet 段落齐全；Progress/Time check 位于末尾 system。
+- 状态：待观察（等待上线后同口径样本回填对比）。
