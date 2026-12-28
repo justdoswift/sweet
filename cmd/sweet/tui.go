@@ -1349,14 +1349,29 @@ func (t *tui) attachImage(data []byte) {
 }
 
 // attachClipboardImage handles an empty bracketed paste, which is how the
-// terminal signals that the clipboard holds an image rather than text.
+// terminal signals that the clipboard holds an image rather than text. When
+// there is no image the pasteboard's text is inserted instead, so copying a
+// spreadsheet cell or a file name still pastes; only a clipboard with neither
+// reports a missing image, and repeated empty pastes report it once.
 func (t *tui) attachClipboardImage() {
 	data, err := clipboardImagePNG()
-	if err != nil {
-		t.items = append(t.items, item{kind: itemNote, text: "剪贴板里没有图片"})
+	if err == nil {
+		t.attachImage(data)
 		return
 	}
-	t.attachImage(data)
+	if text := clipboardText(); text != "" {
+		t.insertText(text)
+		return
+	}
+	t.noteOnce("剪贴板里没有图片")
+}
+
+// noteOnce appends a note unless the newest item already says the same thing.
+func (t *tui) noteOnce(text string) {
+	if n := len(t.items); n > 0 && t.items[n-1].kind == itemNote && t.items[n-1].text == text {
+		return
+	}
+	t.items = append(t.items, item{kind: itemNote, text: text})
 }
 
 // pasteClipboard is the Ctrl+V fallback for terminals that do not turn an

@@ -11,7 +11,7 @@ import (
 // tries the PNG representation first and falls back to converting any image
 // representation through NSImage. An empty result means the clipboard holds
 // no image.
-func clipboardImagePNG() ([]byte, error) {
+var clipboardImagePNG = func() ([]byte, error) {
 	const script = `import AppKit; let p = NSPasteboard.general; if let d = p.data(forType: .png) { FileHandle.standardOutput.write(d) } else if let im = p.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage, let ti = im.tiffRepresentation, let r = NSBitmapImageRep(data: ti), let png = r.representation(using: .png, properties: [:]) { FileHandle.standardOutput.write(png) }`
 	out, err := exec.Command("swift", "-e", script).Output()
 	if err != nil {
@@ -32,7 +32,7 @@ var writeClipboard = func(text string) error {
 }
 
 // clipboardText reads plain text from the macOS pasteboard.
-func clipboardText() string {
+var clipboardText = func() string {
 	out, err := exec.Command("pbpaste").Output()
 	if err != nil {
 		return ""

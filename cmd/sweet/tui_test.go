@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -932,6 +933,43 @@ func TestPasteTextStaysInTheInput(t *testing.T) {
 	}
 	if len(tui.items) != 0 {
 		t.Fatalf("paste submitted or added items: %+v", tui.items)
+	}
+}
+
+func TestEmptyPasteFallsBackToClipboardText(t *testing.T) {
+	oldImg, oldText := clipboardImagePNG, clipboardText
+	defer func() { clipboardImagePNG, clipboardText = oldImg, oldText }()
+	clipboardImagePNG = func() ([]byte, error) { return nil, errors.New("no image on the clipboard") }
+	clipboardText = func() string { return "单元格文字" }
+	tui := &tui{width: 80}
+	tui.onKey(keyEvent{kind: keyPaste, text: ""})
+	if got := string(tui.input); got != "单元格文字" {
+		t.Fatalf("input = %q, want clipboard text", got)
+	}
+	for _, it := range tui.items {
+		if it.kind == itemNote && it.text == "剪贴板里没有图片" {
+			t.Fatalf("text fallback still reported a missing image: %+v", tui.items)
+		}
+	}
+}
+
+func TestMissingClipboardImageIsReportedOnce(t *testing.T) {
+	oldImg, oldText := clipboardImagePNG, clipboardText
+	defer func() { clipboardImagePNG, clipboardText = oldImg, oldText }()
+	clipboardImagePNG = func() ([]byte, error) { return nil, errors.New("no image on the clipboard") }
+	clipboardText = func() string { return "" }
+	tui := &tui{width: 80}
+	for i := 0; i < 3; i++ {
+		tui.onKey(keyEvent{kind: keyPaste, text: ""})
+	}
+	notes := 0
+	for _, it := range tui.items {
+		if it.kind == itemNote && it.text == "剪贴板里没有图片" {
+			notes++
+		}
+	}
+	if notes != 1 {
+		t.Fatalf("missing-image notes = %d, want 1 (%+v)", notes, tui.items)
 	}
 }
 
