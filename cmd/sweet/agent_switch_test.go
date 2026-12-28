@@ -502,12 +502,12 @@ func TestAgentSwitchCommandAndPicker(t *testing.T) {
 	}
 }
 
-func TestBottomBorderShowsAgentName(t *testing.T) {
+func TestBottomBorderOmitsAgentName(t *testing.T) {
 	u := &tui{width: 100, height: 24, model: "m", agentName: "sweet-bolt", contextWindow: 128000, contextTokens: 32000, contextKnown: true}
 	rows := boxRows(u.frame())
 	bottom := strings.TrimLeft(rows[u.height], " ")
-	if !strings.Contains(bottom, "sweet-bolt") || !strings.Contains(bottom, "25% · --") {
-		t.Fatalf("bottom border = %q, want agent name and context status", bottom)
+	if strings.Contains(bottom, "sweet-bolt") || !strings.Contains(bottom, "25% · --") {
+		t.Fatalf("bottom border = %q, want context status without the agent badge", bottom)
 	}
 	if !strings.HasPrefix(bottom, "╰") || !strings.HasSuffix(bottom, "─╯") {
 		t.Fatalf("bottom border = %q", bottom)
