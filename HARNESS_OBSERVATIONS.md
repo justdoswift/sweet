@@ -311,3 +311,18 @@
 - **改动前基线**：OBS-005 记录的 egolite 生产形态（codemode-only，5 次 A/B，墙钟均值 30.25s、请求均值 27.35、egolite 均值 5.8）；OBS-012 记录的是 agent_browser 切换后的待观察基线。
 - **对比方法**：发布后按同口径（同模型、同任务、原始超时）对比浏览器相关任务的请求数/耗时/错误分布与截图次数；样本不足前保持“待观察”。
 - **本地验证**：`go test ./sweet -run 'TestHarnessPerformanceGuidance|TestHarnessBrowserAndComputerTools'` 通过。
+
+### OBS-014 · sweet-blood 浏览器工具从 agent_browser(agent-browser) 切回 ego_browser(egolite)
+
+- **状态**：待观察（代码与本地安装已改；未做真实任务复测）
+- **登记日期**：2026-12-28
+- **改动位置**：
+  - `sweet-blood/harness/extensions/agent-browser.js` 删除；新增 `ego-browser.js`：注册 `ego_browser` 工具（参数 `script`，通过 `ego-browser nodejs -e <script>` 执行一轮 JavaScript，默认 180s 超时），使用 egolite 的 TaskSpace/Page API 与 `task.finish({ keep: [] })` 收尾。
+  - `sweet-blood/pi-blood-src/src/sweet_harness.blood`：浏览器批处理提示改为 `ego_browser` 口径。
+  - `sweet-blood/pi-blood-src/src/host.blood`：隐藏直接工具排序白名单 `agent_browser` → `ego_browser`。
+  - `sweet-blood/scripts/install.sh` 重新构建并安装 pi-blood 与 JS harness；本机安装目录清理旧 `agent-browser.js`。
+- **观察指标（固定口径）**：同模型同任务下浏览器任务的成功率、每任务请求数、elapsed、cost、`ego_browser` 错误类型分布（TaskSpace/Page/ref/超时）、截图次数与 token 用量；与 OBS-005 的 egolite 基线和 OBS-012 的 agent_browser 记录对比。
+- **护栏**：非浏览器任务行为不变；工具调用语义保持（stdout/stderr/退出码/超时提示）；Sweet-blood 运行时与 JS 扩展加载 `ego_browser`，源码无 `agent_browser` 残留。
+- **改动前基线**：Sweet-blood 此前加载 `agent-browser.js`（与 OBS-012 同口径的 agent_browser 工具）。
+- **对比方法**：发布/上线后按同口径（同模型、同任务、原始超时）对比浏览器相关任务的请求数/耗时/错误分布与截图次数；样本不足前保持“待观察”。
+- **本地验证**：`ego-browser` 已确认最新 `0.6.6.28`（`ego-browser upgrade` 返回 already up to date）；`sweet-blood/scripts/install.sh` 构建安装成功；`node --check sweet-blood/harness/extensions/ego-browser.js` 通过；安装目录仅保留 `ego-browser.js`，pi-blood 运行时包含 `ego_browser`；Sweet 0.0.83 的 Sweet-bolt 预编译二进制同样包含 `ego_browser`。
