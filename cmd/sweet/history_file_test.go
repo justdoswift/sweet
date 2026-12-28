@@ -75,6 +75,8 @@ func TestResumeLauncherMatchesRuntime(t *testing.T) {
 		{"pig", "/Users/me/.local/share/sweet-pig/bin/pig-sweet", "sweet-pig"},
 		{"go", "/Users/me/.local/share/sweet-go/bin/sweet-go", "sweet-go"},
 		{"bolt", "/Users/me/.local/share/sweet-bolt/pi-bolt/pi", "sweet-bolt"},
+		{"blood", "/Users/me/.local/share/sweet-blood/pi-blood/pi-blood", "sweet-blood"},
+		{"blood harness", "/Users/me/.local/share/sweet-blood/bin/pi-blood-harness", "sweet-blood"},
 	}
 	for _, c := range cases {
 		t.Setenv("SWEET_PI", c.pi)

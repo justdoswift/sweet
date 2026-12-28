@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.0.84
+- 修复 sweet-blood 会话退出后的恢复提示误显示为 sweet 的问题，现在提示使用 sweet-blood --session。
+
 ## 0.0.83
 - Sweet-Bolt 的浏览器工具改用 egolite，支持任务空间与批量脚本操作。
 - 底部状态栏不再显示当前 agent 名称，界面更简洁。

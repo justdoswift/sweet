@@ -169,8 +169,8 @@ func printResumeHint(client *sweet.Client) {
 }
 
 // resumeLauncher is the command that reopens this session on the runtime it
-// is actually running on, so a copied hint keeps sweet-pig/sweet-go/sweet-bolt
-// sessions on their own launcher.
+// is actually running on, so a copied hint keeps sweet-pig/sweet-go/sweet-bolt/
+// sweet-blood sessions on their own launcher.
 func resumeLauncher() string {
 	switch sweetAgentName() {
 	case "sweet-pig":
@@ -179,6 +179,8 @@ func resumeLauncher() string {
 		return "sweet-go"
 	case "sweet-bolt":
 		return "sweet-bolt"
+	case "sweet-blood":
+		return "sweet-blood"
 	}
 	return "sweet"
 }

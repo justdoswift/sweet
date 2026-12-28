@@ -16,6 +16,8 @@ func TestSweetAgentName(t *testing.T) {
 		{"sweet-pig directory", []string{"sweet", "--pi", "/opt/runtimes/sweet-pig/bin/pi"}, "sweet-pig"},
 		{"sweet-go runtime", []string{"sweet", "--pi", "/Users/me/.local/share/sweet-go/bin/sweet-go", "--no-harness"}, "sweet-go"},
 		{"sweet-bolt runtime", []string{"sweet", "--pi", "/Users/me/.local/share/sweet-bolt/pi-bolt/pi"}, "sweet-bolt"},
+		{"sweet-blood runtime", []string{"sweet", "--pi", "/Users/me/.local/share/sweet-blood/pi-blood/pi-blood", "--no-harness"}, "sweet-blood"},
+		{"sweet-blood harness", []string{"sweet", "--pi", "/Users/me/.local/share/sweet-blood/bin/pi-blood-harness", "--no-harness"}, "sweet-blood"},
 		{"pi runtime", []string{"sweet", "--pi", "/Users/me/.pi/agent/bin/pi"}, "sweet"},
 		{"no flag", []string{"sweet", "--continue"}, "sweet"},
 		{"flag without value", []string{"sweet", "--pi"}, "sweet"},
