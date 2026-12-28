@@ -13,8 +13,9 @@
   and literal interpolation markers, and soft nested-bash timeouts.
 - Guidance (`sweet-reasoning.ts`, `sweet-progress.ts`,
   `sweet-problem-solving.ts`, `sweet-checklist.ts`): reasoning guidance,
-  progress updates and time-budget reminders, evidence-driven problem solving
-  with the `workspace_snapshot` tool, and the `checklist` tool.
+  progress updates (only after meaningful progress, not after every step) and
+  time-budget reminders, evidence-driven problem solving with the
+  `workspace_snapshot` tool, and the `checklist` tool.
 - Recovery (`deepseek-reasoning.ts`, `sweet-stream-retry.ts`): strip replayed
   DeepSeek reasoning, retry degenerate reasoning echoes, clean malformed old
   replies, and retry truncated or malformed provider streams.

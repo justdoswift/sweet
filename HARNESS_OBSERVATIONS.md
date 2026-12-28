@@ -326,3 +326,18 @@
 - **改动前基线**：Sweet-blood 此前加载 `agent-browser.js`（与 OBS-012 同口径的 agent_browser 工具）。
 - **对比方法**：发布/上线后按同口径（同模型、同任务、原始超时）对比浏览器相关任务的请求数/耗时/错误分布与截图次数；样本不足前保持“待观察”。
 - **本地验证**：`ego-browser` 已确认最新 `0.6.6.28`（`ego-browser upgrade` 返回 already up to date）；`sweet-blood/scripts/install.sh` 构建安装成功；`node --check sweet-blood/harness/extensions/ego-browser.js` 通过；安装目录仅保留 `ego-browser.js`，pi-blood 运行时包含 `ego_browser`；Sweet 0.0.83 的 Sweet-bolt 预编译二进制同样包含 `ego_browser`。
+
+### OBS-015 · 进度提醒改为按需触发，减少每步重复播报
+
+- **状态**：待观察（代码已改并通过定向测试；未发布、未做真实任务复测）
+- **登记日期**：2026-12-28
+- **改动位置**：
+  - `sweet/harness/extensions/sweet-progress.ts`：`PROGRESS_GUIDANCE` 改为「有实质进展时才更新、不每步播报、不重复同一句」；`PROGRESS_REMINDER` 改为条件式提醒（已更新且无变化可跳过）；`before_provider_request` 仅在最近 assistant 消息没有可见文本、且距上次提醒 ≥20s 时才追加 Progress check。
+  - `sweet/harness/sweet-harness/events.go`、`prompts_gen.go`：Go harness 同步同样的条件与文案。
+  - `sweet/harness_sweet_tools_test.go`：提醒断言改为新文案。
+- **观察指标（固定口径）**：同一模型同任务下每任务请求数、elapsed、cost、Progress check 注入次数、助手进度消息条数与重复率（连续两条相同或近似句子的比例）、任务成功率；从 `summary.jsonl`/trace 按同口径统计。
+- **护栏**：不改变工具调用语义与任务正确性；模型仍会在阶段完成/最终答复前给出更新；time-budget 提醒（50%/75%/90%）与既有测试不变。
+- **改动前基线**：旧提醒在每次 tool 结果后都追加，模型几乎每步播报 1-2 句（实测同一状态连续重复 2-3 次）。
+- **对比方法**：发布后按同口径对比进度消息条数/重复率与请求数；样本不足前保持“待观察”。
+- **本地验证**：`go test ./sweet -run TestToolLayerToolsInCodemode -count=1` 通过；`gofmt` 检查通过。
+

@@ -332,7 +332,7 @@ settled:
 		t.Log("Sweet tool layer keeps Pi's docs block; Sweet's structured prompt sections cannot remove base sections")
 	}
 	second, _ := json.Marshal(reqs[1])
-	if !strings.Contains(string(second), "Progress check: you just received tool results") {
+	if !strings.Contains(string(second), "Progress check: if you have not already updated the user") {
 		t.Errorf("second request is missing the progress reminder after tool results: %s", string(second)[:min(len(second), 1500)])
 	}
 	if !strings.Contains(string(second), "bType") || !strings.Contains(string(second), "object") {

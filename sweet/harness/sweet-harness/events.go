@@ -62,10 +62,44 @@ func registerPromptSections(e *sdk.Extension) {
 }
 
 type progressState struct {
-	mu        sync.Mutex
-	budget    float64
-	startedAt time.Time
-	sent      map[float64]bool
+	mu           sync.Mutex
+	budget       float64
+	startedAt    time.Time
+	lastReminder time.Time
+	sent         map[float64]bool
+}
+
+// assistantHasText reports whether the most recent assistant message carried
+// visible text, meaning the model already gave the user a progress update.
+func assistantHasText(messages []any) bool {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m, ok := messages[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := m["role"].(string)
+		if role != "assistant" {
+			continue
+		}
+		switch c := m["content"].(type) {
+		case string:
+			return strings.TrimSpace(c) != ""
+		case []any:
+			for _, part := range c {
+				pm, ok := part.(map[string]any)
+				if !ok {
+					continue
+				}
+				t, _ := pm["type"].(string)
+				text, _ := pm["text"].(string)
+				if (t == "text" || t == "output_text" || t == "input_text") && strings.TrimSpace(text) != "" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
 }
 
 func timeBudgetGuidance(seconds float64) string {
@@ -92,6 +126,7 @@ func registerProgressEvents(e *sdk.Extension) {
 		ps.mu.Lock()
 		ps.budget = envPositiveFloat("SWEET_TIME_BUDGET_SEC")
 		ps.startedAt = time.Now()
+		ps.lastReminder = time.Time{}
 		ps.sent = map[float64]bool{}
 		budget := ps.budget
 		ps.mu.Unlock()
@@ -113,7 +148,13 @@ func registerProgressEvents(e *sdk.Extension) {
 		var reminders []string
 		if last, ok := messages[len(messages)-1].(map[string]any); ok {
 			if role, _ := last["role"].(string); role == "tool" {
-				reminders = append(reminders, progressReminder)
+				ps.mu.Lock()
+				recent := !ps.lastReminder.IsZero() && time.Since(ps.lastReminder) < 20*time.Second
+				if !recent && !assistantHasText(messages) {
+					ps.lastReminder = time.Now()
+					reminders = append(reminders, progressReminder)
+				}
+				ps.mu.Unlock()
 			}
 		}
 		ps.mu.Lock()

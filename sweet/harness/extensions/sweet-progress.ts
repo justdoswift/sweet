@@ -17,11 +17,11 @@ const PROGRESS_GUIDANCE = [
 	"## Keeping the user oriented",
 	"",
 	"The user watches a terminal transcript and may steer or stop you at any time. Keep them oriented while you work:",
-	"- After each batch of tool calls, and before your next batch or final answer, write a short update (1-3 sentences) in the user's language: (1) what you ran or checked, (2) what you found or concluded, (3) what you will do next, or where you are blocked.",
+	"- After a meaningful batch of tool calls (finishing a phase, learning something new, or changing plan), and before your next batch or final answer, write a short update (1-3 sentences) in the user's language: (1) what you ran or checked, (2) what you found or concluded, (3) what you will do next, or where you are blocked.",
 	"- Keep updates concrete: name files, commands, and findings. Do not paste raw tool output or restate the whole plan.",
 	"- Before starting a long-running command or subagent batch, say what you are about to run and why.",
 	"- If evidence contradicts your plan, say so and adjust instead of silently continuing down a wrong path.",
-	"- One update per tool batch is the right rhythm; skip narrating trivial single reads whose next step is obvious.",
+	"- Do not post a progress update after every single step: skip trivial single reads whose next step is obvious, and never repeat the same sentence or status twice in a row. Each update should add new information.",
 	"- Never wait for a long build, test, release, benchmark, FHT/Harbor job, or server with a sleep loop, `while kill -0`, `for i in $(seq ...)` polling, or a multi-minute `sleep` inside a tool call. Start it with `tools.bash({command, background: true})` (or, without that option, `nohup CMD > /tmp/NAME.log 2>&1 & echo $! > /tmp/NAME.pid`), return immediately, do useful independent work meanwhile, and inspect the status/log at most once when you actually need the result. Start independent jobs first and check them together in one short call. Keep any explicit wait to at most about 20 seconds per tool call.",
 ].join("\n");
 
@@ -55,7 +55,30 @@ const BATCHING_GUIDANCE = [
 ].join("\n");
 
 const PROGRESS_REMINDER =
-	"Progress check: you just received tool results. Start your reply with 1-2 concise sentences in the user's language saying what you ran or checked, what you found or concluded, and what is next (or where you are blocked). Then continue with any tool calls or your final answer.";
+	"Progress check: if you have not already updated the user since the last tool results, start your reply with 1-2 concise sentences in the user's language saying what you ran or checked, what you found or concluded, and what is next (or where you are blocked). If you already updated them and nothing changed, skip the update and continue with your tool calls or your final answer.";
+
+const PROGRESS_REMINDER_MIN_MS = 20_000;
+
+function assistantHasText(messages: any[]): boolean {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i];
+		if (!m || m.role !== "assistant") continue;
+		const c = m.content;
+		if (typeof c === "string") return c.trim().length > 0;
+		if (Array.isArray(c)) {
+			for (const part of c) {
+				if (typeof part === "string" && part.trim().length > 0) return true;
+				if (part && typeof part === "object") {
+					const t = part.type;
+					const text = part.text;
+					if ((t === "text" || t === "output_text" || t === "input_text") && typeof text === "string" && text.trim().length > 0) return true;
+				}
+			}
+		}
+		return false;
+	}
+	return false;
+}
 
 const TIME_BUDGET_ENV = "SWEET_TIME_BUDGET_SEC";
 
@@ -89,6 +112,7 @@ export default function (pi: any) {
 	if (typeof pi?.on !== "function") return;
 	let budget = budgetSeconds();
 	let startedAt = Date.now();
+	let lastProgressReminderAt = 0;
 	const sentThresholds = new Set<number>();
 	const thresholds = [0.5, 0.75, 0.9];
 
@@ -96,6 +120,7 @@ export default function (pi: any) {
 		pi.on("before_agent_start", (event: any) => {
 			budget = budgetSeconds();
 			startedAt = Date.now();
+			lastProgressReminderAt = 0;
 			sentThresholds.clear();
 			const sections = event?.systemPromptOptions?.sections;
 			if (!sections) return;
@@ -115,8 +140,12 @@ export default function (pi: any) {
 			const last = messages[messages.length - 1];
 			// OpenAI-style chat payloads: tool results arrive as role "tool".
 			// Other provider shapes are left untouched for the progress note.
-			if (last && last.role === "tool") {
-				reminders.push(PROGRESS_REMINDER);
+			if (last && last.role === "tool" && !assistantHasText(messages)) {
+				const now = Date.now();
+				if (now - lastProgressReminderAt >= PROGRESS_REMINDER_MIN_MS) {
+					reminders.push(PROGRESS_REMINDER);
+					lastProgressReminderAt = now;
+				}
 			}
 			if (budget > 0) {
 				const elapsed = (Date.now() - startedAt) / 1000;
