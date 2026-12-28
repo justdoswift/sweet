@@ -50,7 +50,7 @@ const BATCHING_GUIDANCE = [
 	"## Batching independent checks",
 	"",
 	"- Combine independent read-only checks (multiple file reads, searches, status checks or independent commands) into one codemode script instead of one tiny tool call per model reply. Keep dependent steps in the same awaited script so the next reply sees all results together; never hide failures or skip verification to save a round trip.",
-	"- For predictable browser flows, snapshot first, act on the @refs returned, and keep predictable follow-up agent_browser commands to as few rounds as possible; stop when the result proves success instead of extra confirmation rounds.",
+	"- For predictable browser flows, snapshot first, act on the @refs returned, and keep predictable follow-up ego_browser rounds to as few as possible; stop when the result proves success instead of extra confirmation rounds.",
 	"- For browser inspection prefer compact snapshot/read/eval JSON/text over screenshots or PNG reads; screenshot only when canvas/visual layout is the thing being checked.",
 ].join("\n");
 

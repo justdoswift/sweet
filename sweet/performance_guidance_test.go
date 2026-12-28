@@ -23,7 +23,7 @@ func TestHarnessPerformanceGuidance(t *testing.T) {
 		"run the full suite once at the end",
 		"Never rerun an unchanged full test or build",
 		"For predictable browser flows",
-		"keep predictable follow-up agent_browser commands to as few rounds as possible",
+		"keep predictable follow-up ego_browser rounds to as few as possible",
 		"stop when the result proves success",
 		"For browser inspection prefer compact snapshot/read/eval JSON/text",
 		"screenshot only when canvas/visual layout",
@@ -58,22 +58,24 @@ func TestHarnessPerformanceGuidance(t *testing.T) {
 			t.Fatalf("sweet-tools.ts lost background-wait guidance %q", want)
 		}
 	}
-	agentBrowser, err := harnessFiles.ReadFile("harness/extensions/agent-browser.ts")
+	egoBrowser, err := harnessFiles.ReadFile("harness/extensions/ego-browser.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Execution pattern: open + snapshot first",
+		"Execution pattern: Round 1 opens or enters the task space",
 		"Stop when proved",
 		"do not call page.locator, getByRole",
-		"prefer compact eval/snapshot text or JSON over full DOM dumps",
+		"prefer page.evaluate returning compact JSON/text",
 		"never screenshot after every action",
-		"Use agent-browser commands only",
-		"skills get core --full",
-		"add --session <name> for an isolated browser space",
+		"Use only ego-browser APIs",
+		"ego-browser skill",
+		"createTaskSpace",
+		"useTaskSpace",
+		"task.finish({ keep: [] })",
 	} {
-		if !strings.Contains(string(agentBrowser), want) {
-			t.Fatalf("agent-browser.ts lost efficiency guidance %q", want)
+		if !strings.Contains(string(egoBrowser), want) {
+			t.Fatalf("ego-browser.ts lost efficiency guidance %q", want)
 		}
 	}
 	for _, gone := range []string{

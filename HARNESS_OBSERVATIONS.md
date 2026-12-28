@@ -296,3 +296,18 @@
 - 当前对比：pi-blood 与 sweet-bolt 均为 system,user,assistant,tool,system，提醒 432 字符完全一致；UA 差 bun/1.5.1 运行时段；tools 列表差 codemode vs grep/find 直接工具。
 - 护栏指标：workspace_snapshot isError=false；system prompt 5 个 sweet 段落齐全；Progress/Time check 位于末尾 system。
 - 状态：待观察（等待上线后同口径样本回填对比）。
+
+### OBS-013 · Sweet-bolt 浏览器工具从 agent_browser(agent-browser) 切回 ego_browser(egolite)
+
+- **状态**：待观察（代码已改并通过定向测试；未发布、未做真实 FHT 复测）
+- **登记日期**：2026-12-28
+- **改动位置**：
+  - `sweet/harness/extensions/agent-browser.ts` 删除；恢复 `sweet/harness/extensions/ego-browser.ts`：注册 `ego_browser` 工具（参数 `script`，通过 `ego-browser nodejs -e <script>` 执行一轮 JavaScript，默认 180s 超时），工具描述与 `promptGuidelines` 使用 egolite 的 TaskSpace/Page API（`createTaskSpace`/`useTaskSpace`、`task.page`、`page.goto/snapshot/click/fill/evaluate`、`task.finish({ keep: [] })`）。
+  - `sweet/harness/extensions/sweet-progress.ts`：浏览器批处理提示改为 `ego_browser` 口径（先 snapshot，再按 @ref 操作，合并可预测步骤，成功即停；优先紧凑 evaluate/snapshot 文本，仅 canvas/视觉才截图）。
+  - 测试：`sweet/performance_guidance_test.go` 改为断言 `ego-browser.ts` 的 egolite 指导语；`sweet/harness_tools_test.go` 改为断言 `ego_browser` 工具声明、fake `ego-browser` CLI 执行及结果回传。
+  - 文档：`README.md`、`sweet/harness/VERSIONS.md` 更新为 `ego_browser`（egolite）。
+- **观察指标（固定口径）**：同模型同任务下浏览器任务的成功率、每任务请求数、elapsed、cost、工具失败中 `ego_browser` 错误类型分布（TaskSpace/Page/ref/超时）、截图次数与 token 用量；与 OBS-005 的 egolite 基线及 OBS-012 的 agent_browser 记录对比。
+- **护栏**：非浏览器任务行为不变；工具调用语义保持（stdout/stderr/退出码/超时提示）；`go test ./...` 全通过；不触发其它工具改动。
+- **改动前基线**：OBS-005 记录的 egolite 生产形态（codemode-only，5 次 A/B，墙钟均值 30.25s、请求均值 27.35、egolite 均值 5.8）；OBS-012 记录的是 agent_browser 切换后的待观察基线。
+- **对比方法**：发布后按同口径（同模型、同任务、原始超时）对比浏览器相关任务的请求数/耗时/错误分布与截图次数；样本不足前保持“待观察”。
+- **本地验证**：`go test ./sweet -run 'TestHarnessPerformanceGuidance|TestHarnessBrowserAndComputerTools'` 通过。
