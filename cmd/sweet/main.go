@@ -94,6 +94,10 @@ func main() {
 		pi = sweet.ResolveSweetBoltPi(pi)
 	}
 	env := withEnv(withoutGexiEventsEnv(os.Environ()), "SWEET_VERSION", sweet.Version)
+	if agentDir, err := sweet.AgentDir(); err == nil && agentDir != "" {
+		_ = sweet.SeedAgentDir(agentDir)
+		env = withEnv(env, "PI_CODING_AGENT_DIR", agentDir)
+	}
 	client, err := sweet.Start(sweet.Config{
 		Pi: pi, Args: piArgs, Dir: *dir, Env: env,
 		KeepRawStream: os.Getenv("SWEET_TRACE_STREAM") == "full",

@@ -187,6 +187,9 @@ func fetchManifest(ctx context.Context, client *http.Client, manifestURL string)
 		return m, fmt.Errorf("reading the update manifest: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return m, fmt.Errorf("reading the update manifest: %s (no Sweet build is published for %s-%s)", resp.Status, runtime.GOOS, runtime.GOARCH)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return m, fmt.Errorf("reading the update manifest: %s", resp.Status)
 	}

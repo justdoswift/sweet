@@ -492,6 +492,10 @@ func runtimeSpecFor(name, sessionFile, sessionID string) (runtimeSpec, error) {
 	env := os.Environ()
 	env = withoutEnv(env, "SWEET_PI")
 	env = withoutEnv(env, "SWEET_HARNESS_DIR")
+	if agentDir, err := sweet.AgentDir(); err == nil && agentDir != "" {
+		_ = sweet.SeedAgentDir(agentDir)
+		env = withEnv(env, "PI_CODING_AGENT_DIR", agentDir)
+	}
 	switch name {
 	case "sweet":
 		if v := os.Getenv("SWEET_HARNESS_DIR"); v != "" {

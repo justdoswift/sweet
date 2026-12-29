@@ -4,15 +4,36 @@
 set -eu
 
 repo="justdoswift/sweet"
-[ "$(uname -s)" = "Darwin" ] || { echo "sweet install: only macOS is supported for now" >&2; exit 1; }
+
+os=$(uname -s)
+case "$os" in
+  Darwin) os=darwin ;;
+  Linux) os=linux ;;
+  *) echo "sweet install: unsupported operating system $os (supported: macOS, Linux)" >&2; exit 1 ;;
+esac
 arch=$(uname -m)
-[ "$arch" = "aarch64" ] && arch=arm64
-[ "$arch" = "arm64" ] || { echo "sweet install: only Apple Silicon is supported for now" >&2; exit 1; }
+case "$arch" in
+  arm64|aarch64) arch=arm64 ;;
+  x86_64|amd64) arch=amd64 ;;
+  *) echo "sweet install: unsupported architecture $arch (supported: arm64, x86_64)" >&2; exit 1 ;;
+esac
+platform=${SWEET_PLATFORM:-$os-$arch}
 
 home=${HOME:?}
 root=${SWEET_INSTALL_ROOT:-$home/.local/share/sweet}
 bin_dir=${SWEET_BIN_DIR:-$home/.local/bin}
-manifest="${SWEET_UPDATE_MANIFEST:-https://github.com/$repo/releases/latest/download/update-darwin-$arch.json}"
+manifest="${SWEET_UPDATE_MANIFEST:-https://github.com/$repo/releases/latest/download/update-$platform.json}"
+
+sha256() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    echo "sweet install: need shasum or sha256sum to verify the download" >&2
+    exit 1
+  fi
+}
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -22,9 +43,9 @@ url=$(grep -o '"url"[[:space:]]*:[[:space:]]*"[^"]*"' "$work/update.json" | head
 sha=$(grep -o '"sha256"[[:space:]]*:[[:space:]]*"[^"]*"' "$work/update.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 [ -n "$version" ] && [ -n "$url" ] && [ -n "$sha" ] || { echo "sweet install: malformed update manifest" >&2; exit 1; }
 
-echo "Downloading Sweet $version"
+echo "Downloading Sweet $version for $platform"
 curl -fsSL "$url" -o "$work/sweet.tar.gz"
-got=$(shasum -a 256 "$work/sweet.tar.gz" | awk '{print $1}')
+got=$(sha256 "$work/sweet.tar.gz")
 [ "$got" = "$sha" ] || { echo "sweet install: checksum mismatch" >&2; exit 1; }
 
 mkdir -p "$root/versions" "$bin_dir"
@@ -40,5 +61,5 @@ echo "Installed Sweet $version at $root/versions/$version"
 echo "Launcher: $bin_dir/sweet"
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
-  *) echo "Add $bin_dir to PATH: export PATH="$bin_dir:$PATH"" ;;
+  *) echo "Add $bin_dir to PATH: export PATH=\"$bin_dir:\$PATH\"" ;;
 esac

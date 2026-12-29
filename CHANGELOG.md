@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.86
+- /reload 现在总是重载并重启 Pi，新装的 skills 和扩展无需重开会话即可生效。
+- Sweet 使用独立的 ~/.sweet/agent 配置目录，首次启动从 ~/.pi/agent 复制初始配置，与 Pi 分开。
+- 支持在 macOS（Apple Silicon / Intel）和 Linux（x64 / arm64）上安装与自动更新。
+- Linux 下支持剪贴板文字与图片粘贴。
+- 新增 magpie 的 Sweet 插件，可在 magpie 里直接为 Sweet 选择模型。
+- 新增 web_fetch 工具，可直接抓取网页和文档正文。
+
 ## 0.0.85
 - 进度提醒不再每步都催，只在有实质进展且还没更新时提醒，减少重复刷屏。
 

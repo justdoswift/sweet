@@ -1,0 +1,14 @@
+{
+  "name": "@magpie-community/agent-sweet",
+  "version": "0.1.0",
+  "description": "Sweet as a Magpie agent: Magpie's endpoint and model catalog in ~/.sweet/agent/models.json, and the model Sweet starts on in settings.json",
+  "type": "module",
+  "files": ["sweet.agent.js", "README.md"],
+  "keywords": ["magpie", "magpie-agent", "sweet", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/justdoswift/sweet.git", "directory": "integrations/magpie" },
+  "scripts": {
+    "test": "bun test sweet.test.mjs"
+  },
+  "magpie": { "agent": "./sweet.agent.js" }
+}

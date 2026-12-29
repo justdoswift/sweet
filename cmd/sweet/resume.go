@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/justdoswift/sweet/sweet"
 )
 
 // resumeEntry is the subset of a Pi session JSONL line /resume needs to
@@ -208,15 +210,9 @@ func listResumeChoices(dir, currentFile, currentID string) []sessionChoice {
 }
 
 func defaultSessionDir(cwd string) string {
-	agent := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR"))
-	home, homeErr := os.UserHomeDir()
-	if agent == "" {
-		if homeErr != nil {
-			return ""
-		}
-		agent = filepath.Join(home, ".pi", "agent")
-	} else if homeErr == nil && (agent == "~" || strings.HasPrefix(agent, "~/")) {
-		agent = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(agent, "~"), "/"))
+	agent, err := sweet.AgentDir()
+	if err != nil || agent == "" {
+		return ""
 	}
 	if cwd == "" {
 		if wd, err := os.Getwd(); err == nil {
