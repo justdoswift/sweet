@@ -446,3 +446,143 @@ func TestImageMaxFullHighWaterMark(t *testing.T) {
 		t.Errorf("second request image parts = %d, want 2 (thumbnail + newest full)", got)
 	}
 }
+
+// avgColor decodes an image data URL and returns its average RGB.
+func avgColor(t *testing.T, dataURL string) (int, int, int, int, int) {
+	t.Helper()
+	i := strings.Index(dataURL, ",")
+	if i < 0 {
+		t.Fatalf("not a data URL: %.60s", dataURL)
+	}
+	raw, err := base64.StdEncoding.DecodeString(dataURL[i+1:])
+	if err != nil {
+		t.Fatalf("bad base64: %v", err)
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("bad image: %v", err)
+	}
+	b := img.Bounds()
+	var sr, sg, sb, n int64
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			sr += int64(r >> 8)
+			sg += int64(g >> 8)
+			sb += int64(bl >> 8)
+			n++
+		}
+	}
+	return int(sr / n), int(sg / n), int(sb / n), b.Dx(), b.Dy()
+}
+
+// TestMultiTurnImageDowngradeIsStable runs a multi-turn conversation with
+// images and a mid-turn tool screenshot. It checks that: thumbnails keep the
+// original content (dominant colour preserved, 512px side), the same image
+// always produces byte-identical thumbnail bytes on every later request, and
+// messages keep their exact bytes inside a turn and across a boundary that has
+// nothing new to downgrade.
+func TestMultiTurnImageDowngradeIsStable(t *testing.T) {
+	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
+	t.Setenv("SWEET_IMAGE_KEEP", "2")
+	t.Setenv("SWEET_IMAGE_THUMB_DIR", t.TempDir())
+	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
+
+	workDir := t.TempDir()
+	toolImg := largePNG(t, 800, 600, 40, 120, 220) // blue-ish tool screenshot
+	raw, _ := base64.StdEncoding.DecodeString(toolImg)
+	imgPath := filepath.Join(workDir, "shot.png")
+	if err := os.WriteFile(imgPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeImageProvider(t)
+	fake.tool = map[string]any{"name": "read", "args": map[string]any{"path": imgPath}}
+	client, ctx, _, _ := startImageClient(t, fake, HarnessArgs(), workDir)
+
+	red := largePNG(t, 800, 600, 220, 30, 30)
+	green := largePNG(t, 800, 600, 30, 220, 30)
+	purple := largePNG(t, 800, 600, 220, 30, 220)
+
+	promptImageSettle(t, client, ctx, "turn 1", red) // req1 + req2 (tool result)
+	promptImageSettle(t, client, ctx, "turn 2", green)
+	promptImageSettle(t, client, ctx, "turn 3") // text only: boundary, nothing new to downgrade
+	promptImageSettle(t, client, ctx, "turn 4", purple)
+
+	reqs := fake.requests()
+	if len(reqs) < 5 {
+		t.Fatalf("requests = %d, want at least 5", len(reqs))
+	}
+	p1 := imageParts(reqs[0])
+	p2 := imageParts(reqs[1])
+	p3 := imageParts(reqs[2])
+	p4 := imageParts(reqs[3])
+	p5 := imageParts(reqs[4])
+
+	// Turn 1: the user image stays intact inside the turn.
+	if len(p1) != 1 || !strings.Contains(p1[0], red) {
+		t.Fatalf("req1 parts = %d, want the red image intact", len(p1))
+	}
+	if len(p2) != 2 || p2[0] != p1[0] {
+		t.Fatalf("within-turn request rewrote the user image (parts=%d)", len(p2))
+	}
+	if !strings.HasPrefix(p2[1], "data:image/") {
+		t.Fatalf("tool screenshot missing from within-turn request")
+	}
+
+	// Turn 2 (new user message): keep newest 2 (tool shot + green), downgrade red.
+	if len(p3) != 3 {
+		t.Fatalf("req3 parts = %d, want 3", len(p3))
+	}
+	if !strings.HasPrefix(p3[0], "data:image/jpeg;base64,") {
+		t.Fatalf("req3 oldest image was not downgraded to JPEG")
+	}
+	if p3[1] != p2[1] || p3[2] != p2[0] && !strings.Contains(p3[2], green) {
+		// p3[1] must be the untouched tool screenshot, p3[2] the new green image
+		t.Fatalf("req3 kept images changed unexpectedly")
+	}
+
+	// Turn 3 (text only, same images): byte-identical image parts to turn 2.
+	if len(p4) != len(p3) {
+		t.Fatalf("req4 parts = %d, want %d", len(p4), len(p3))
+	}
+	for i := range p3 {
+		if p4[i] != p3[i] {
+			t.Errorf("image part %d changed across a boundary with nothing new to downgrade", i)
+		}
+	}
+
+	// Turn 4: purple arrives; red thumbnail must be byte-identical to before,
+	// the tool screenshot becomes a thumbnail, green and purple stay intact.
+	if len(p5) != 4 {
+		t.Fatalf("req5 parts = %d, want 4", len(p5))
+	}
+	if p5[0] != p3[0] {
+		t.Errorf("red thumbnail bytes changed between turns (cache prefix would break)")
+	}
+	if !strings.HasPrefix(p5[1], "data:image/jpeg;base64,") {
+		t.Errorf("tool screenshot was not downgraded on the next boundary")
+	}
+	if !strings.Contains(p5[2], green) {
+		t.Errorf("green image lost its full payload")
+	}
+	if !strings.Contains(p5[3], purple) {
+		t.Errorf("purple image lost its full payload")
+	}
+
+	// Content check: the red thumbnail still reads as red, the tool thumbnail
+	// as blue-ish, both at 512px on the long side.
+	r, g, b, w, h := avgColor(t, p5[0])
+	if w != 512 || h != 384 {
+		t.Errorf("red thumbnail %dx%d, want 512x384", w, h)
+	}
+	if r < 150 || g > 90 || b > 90 {
+		t.Errorf("red thumbnail lost its content: avg rgb=(%d,%d,%d)", r, g, b)
+	}
+	r, g, b, w, h = avgColor(t, p5[1])
+	if w != 512 || h != 384 {
+		t.Errorf("tool thumbnail %dx%d, want 512x384", w, h)
+	}
+	if b < 150 || r > 110 {
+		t.Errorf("tool thumbnail lost its content: avg rgb=(%d,%d,%d)", r, g, b)
+	}
+}
