@@ -3,8 +3,13 @@ package sweet
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,11 +22,12 @@ import (
 )
 
 // fakeImageProvider records every request body and answers each with a short
-// text reply. Used to inspect how the request payload represents images.
+// text reply, or with a tool call when a script is configured.
 type fakeImageProvider struct {
 	mu     sync.Mutex
 	bodies []map[string]any
 	srv    *httptest.Server
+	tool   map[string]any // when set, the first request asks for this tool call
 }
 
 func newFakeImageProvider(t *testing.T) *fakeImageProvider {
@@ -36,6 +42,8 @@ func newFakeImageProvider(t *testing.T) *fakeImageProvider {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		f.bodies = append(f.bodies, body)
+		n := len(f.bodies)
+		tool := f.tool
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
@@ -50,8 +58,20 @@ func newFakeImageProvider(t *testing.T) *fakeImageProvider {
 				flusher.Flush()
 			}
 		}
-		write(map[string]any{"role": "assistant", "content": "ok"}, nil)
-		write(map[string]any{}, "stop")
+		if n == 1 && tool != nil {
+			args, _ := json.Marshal(tool["args"])
+			write(map[string]any{
+				"role": "assistant",
+				"tool_calls": []map[string]any{{
+					"index": 0, "id": "call_probe_1", "type": "function",
+					"function": map[string]any{"name": tool["name"], "arguments": string(args)},
+				}},
+			}, nil)
+			write(map[string]any{}, "tool_calls")
+		} else {
+			write(map[string]any{"role": "assistant", "content": "ok"}, nil)
+			write(map[string]any{}, "stop")
+		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		if flusher != nil {
 			flusher.Flush()
@@ -92,9 +112,9 @@ func writeImageAgentDir(t *testing.T, baseURL string) string {
 	return dir
 }
 
-// countImageParts counts how many image parts the provider saw in a request.
-func countImageParts(req map[string]any) int {
-	n := 0
+// imageParts returns the data URLs of every image part in a request.
+func imageParts(req map[string]any) []string {
+	var out []string
 	msgs, _ := req["messages"].([]any)
 	for _, m := range msgs {
 		msg, _ := m.(map[string]any)
@@ -104,16 +124,30 @@ func countImageParts(req map[string]any) int {
 		}
 		for _, c := range content {
 			part, _ := c.(map[string]any)
-			if part["type"] == "image_url" || part["type"] == "image" || part["type"] == "input_image" {
-				n++
+			switch part["type"] {
+			case "image_url":
+				switch u := part["image_url"].(type) {
+				case map[string]any:
+					if s, ok := u["url"].(string); ok {
+						out = append(out, s)
+					}
+				case string:
+					out = append(out, u)
+				}
+			case "image":
+				if s, ok := part["data"].(string); ok {
+					mime, _ := part["mimeType"].(string)
+					out = append(out, "data:"+mime+";base64,"+s)
+				}
 			}
 		}
 	}
-	return n
+	return out
 }
 
-// requestText serializes a request without escaping < and >, so placeholder
-// text like "<image data URL omitted: N bytes>" can be matched literally.
+func countImageParts(req map[string]any) int { return len(imageParts(req)) }
+
+// requestText serializes a request without escaping < and >.
 func requestText(req map[string]any) string {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -122,59 +156,85 @@ func requestText(req map[string]any) string {
 	return buf.String()
 }
 
-// TestImagePlaceholderKeepsRecentImages: with SWEET_IMAGE_KEEP=1, after three
-// image prompts the newest request must carry only the latest image as an
-// image part, the two older ones as text placeholders, while the first request
-// still carried its image intact.
-func TestImagePlaceholderKeepsRecentImages(t *testing.T) {
+// largePNG returns a deterministic PNG bigger than the default thumbnail side.
+func largePNG(t *testing.T, w, h int, r, g, b uint8) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(int(r) + x%40), G: uint8(int(g) + y%40), B: b, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func startImageClient(t *testing.T, fake *fakeImageProvider, args []string, workDir string) (*Client, context.Context, context.CancelFunc, string) {
+	t.Helper()
 	piPath, err := exec.LookPath("pi")
 	if err != nil {
 		t.Skip("pi is not on PATH")
 	}
-	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
-	t.Setenv("SWEET_IMAGE_KEEP", "1")
-	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
-
-	fake := newFakeImageProvider(t)
 	agentDir := writeImageAgentDir(t, fake.srv.URL)
 	env := append(os.Environ(), "PI_CODING_AGENT_DIR="+agentDir)
-	args := HarnessArgs()
-	client, err := Start(Config{Pi: piPath, Args: args, Dir: t.TempDir(), Env: env})
+	client, err := Start(Config{Pi: piPath, Args: args, Dir: workDir, Env: env})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
 	if resp, err := client.Call(ctx, map[string]any{"type": "set_model", "provider": "probe", "modelId": "deepseek-test"}); err != nil || !resp.Success {
 		t.Fatalf("set_model: %v %+v", err, resp)
 	}
-	// Three distinct 1x1 PNGs (red, green, blue) so each payload is identifiable.
-	imgs := []string{
-		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
-		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC",
-		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC",
+	return client, ctx, cancel, agentDir
+}
+
+func promptImageSettle(t *testing.T, client *Client, ctx context.Context, text string, images ...string) {
+	t.Helper()
+	var imgs []Image
+	for _, data := range images {
+		imgs = append(imgs, Image{Type: "image", Data: data, MimeType: "image/png"})
 	}
-	settle := func(text string, img string) {
-		t.Helper()
-		resp, err := client.Prompt(ctx, text, Image{Type: "image", Data: img, MimeType: "image/png"})
-		if err != nil || !resp.Success {
-			t.Fatalf("prompt: %v %+v", err, resp)
-		}
-		for {
-			select {
-			case ev := <-client.Events():
-				if ev.Type == "agent_settled" {
-					return
-				}
-			case <-ctx.Done():
-				t.Fatal("timed out waiting for agent_settled")
+	resp, err := client.Prompt(ctx, text, imgs...)
+	if err != nil || !resp.Success {
+		t.Fatalf("prompt: %v %+v", err, resp)
+	}
+	for {
+		select {
+		case ev := <-client.Events():
+			if ev.Type == "agent_settled" {
+				return
 			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for agent_settled")
 		}
 	}
-	settle("first", imgs[0])
-	settle("second", imgs[1])
-	settle("third", imgs[2])
+}
+
+// TestImageThumbnailsReplaceOldImagesAtTurnBoundary: with SWEET_IMAGE_KEEP=1,
+// after three image prompts the newest request keeps the latest image intact
+// and carries the two older ones as small JPEG thumbnails (not text
+// placeholders), while the session file still holds every original.
+func TestImageThumbnailsReplaceOldImagesAtTurnBoundary(t *testing.T) {
+	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
+	t.Setenv("SWEET_IMAGE_KEEP", "1")
+	t.Setenv("SWEET_IMAGE_THUMB_DIR", t.TempDir())
+	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
+
+	fake := newFakeImageProvider(t)
+	client, ctx, _, agentDir := startImageClient(t, fake, HarnessArgs(), t.TempDir())
+	imgs := []string{
+		largePNG(t, 800, 600, 220, 30, 30),
+		largePNG(t, 800, 600, 30, 220, 30),
+		largePNG(t, 800, 600, 30, 30, 220),
+	}
+	promptImageSettle(t, client, ctx, "first", imgs[0])
+	promptImageSettle(t, client, ctx, "second", imgs[1])
+	promptImageSettle(t, client, ctx, "third", imgs[2])
 
 	reqs := fake.requests()
 	if len(reqs) < 3 {
@@ -186,18 +246,44 @@ func TestImagePlaceholderKeepsRecentImages(t *testing.T) {
 	if !strings.Contains(requestText(reqs[0]), imgs[0]) {
 		t.Errorf("first request does not carry the first image payload intact")
 	}
-	last := requestText(reqs[len(reqs)-1])
-	if got := countImageParts(reqs[len(reqs)-1]); got != 1 {
-		t.Errorf("last request image parts = %d, want 1 (only the newest image kept)", got)
+	last := reqs[len(reqs)-1]
+	parts := imageParts(last)
+	if len(parts) != 3 {
+		t.Fatalf("last request image parts = %d, want 3 (2 thumbnails + newest intact)", len(parts))
 	}
-	if !strings.Contains(last, "<image data URL omitted:") {
-		t.Errorf("last request has no image placeholder text")
+	lastText := requestText(last)
+	if strings.Contains(lastText, "<image data URL omitted:") {
+		t.Errorf("last request still used the text placeholder instead of thumbnails")
 	}
-	if strings.Contains(last, imgs[0]) || strings.Contains(last, imgs[1]) {
-		t.Errorf("last request still carries an older image payload")
-	}
-	if !strings.Contains(last, imgs[2]) {
+	if !strings.Contains(lastText, imgs[2]) {
 		t.Errorf("last request lost the newest image payload")
+	}
+	if strings.Contains(lastText, imgs[0]) || strings.Contains(lastText, imgs[1]) {
+		t.Errorf("last request still carries an older full-size image payload")
+	}
+	thumbs := 0
+	for _, p := range parts {
+		if !strings.HasPrefix(p, "data:image/jpeg;base64,") {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(p, "data:image/jpeg;base64,"))
+		if err != nil {
+			t.Fatalf("thumbnail is not base64: %v", err)
+		}
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("thumbnail is not a JPEG: %v", err)
+		}
+		if cfg.Width > 512 || cfg.Height > 512 {
+			t.Errorf("thumbnail %dx%d exceeds the 512px side", cfg.Width, cfg.Height)
+		}
+		if cfg.Width != 512 || cfg.Height != 384 {
+			t.Errorf("thumbnail %dx%d, want 512x384 (800x600 scaled)", cfg.Width, cfg.Height)
+		}
+		thumbs++
+	}
+	if thumbs != 2 {
+		t.Errorf("expected 2 JPEG thumbnails, got %d", thumbs)
 	}
 	// The rewrite is request-only: the session file on disk must still hold
 	// every original image payload.
@@ -224,58 +310,139 @@ func readSessionFiles(t *testing.T, agentDir string) string {
 	return sb.String()
 }
 
-// TestImagePlaceholderDisabled: with SWEET_IMAGE_PLACEHOLDER=off the request
-// keeps every image, as before the extension existed.
-func TestImagePlaceholderDisabled(t *testing.T) {
-	piPath, err := exec.LookPath("pi")
-	if err != nil {
-		t.Skip("pi is not on PATH")
-	}
+// TestImageThumbnailsDisabled: with SWEET_IMAGE_PLACEHOLDER=off the request
+// keeps every image untouched.
+func TestImageThumbnailsDisabled(t *testing.T) {
 	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
 	t.Setenv("SWEET_IMAGE_KEEP", "1")
 	t.Setenv("SWEET_IMAGE_PLACEHOLDER", "off")
+	t.Setenv("SWEET_IMAGE_THUMB_DIR", t.TempDir())
 	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
 
 	fake := newFakeImageProvider(t)
-	agentDir := writeImageAgentDir(t, fake.srv.URL)
-	env := append(os.Environ(), "PI_CODING_AGENT_DIR="+agentDir)
-	client, err := Start(Config{Pi: piPath, Args: append(HarnessArgs(), "--no-session"), Dir: t.TempDir(), Env: env})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	if resp, err := client.Call(ctx, map[string]any{"type": "set_model", "provider": "probe", "modelId": "deepseek-test"}); err != nil || !resp.Success {
-		t.Fatalf("set_model: %v %+v", err, resp)
-	}
-	img := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
-	for _, text := range []string{"first", "second"} {
-		resp, err := client.Prompt(ctx, text, Image{Type: "image", Data: img, MimeType: "image/png"})
-		if err != nil || !resp.Success {
-			t.Fatalf("prompt: %v %+v", err, resp)
-		}
-		for {
-			select {
-			case ev := <-client.Events():
-				if ev.Type == "agent_settled" {
-					goto settled
-				}
-			case <-ctx.Done():
-				t.Fatal("timed out waiting for agent_settled")
-			}
-		}
-	settled:
-	}
+	client, ctx, _, _ := startImageClient(t, fake, append(HarnessArgs(), "--no-session"), t.TempDir())
+	img1 := largePNG(t, 800, 600, 200, 60, 60)
+	img2 := largePNG(t, 800, 600, 60, 200, 60)
+	promptImageSettle(t, client, ctx, "first", img1)
+	promptImageSettle(t, client, ctx, "second", img2)
+
 	reqs := fake.requests()
 	if len(reqs) < 2 {
 		t.Fatalf("requests = %d, want at least 2", len(reqs))
 	}
-	last := requestText(reqs[len(reqs)-1])
-	if strings.Contains(last, "<image data URL omitted:") {
-		t.Errorf("placeholder written while SWEET_IMAGE_PLACEHOLDER=off")
-	}
-	if got := countImageParts(reqs[len(reqs)-1]); got != 2 {
+	last := reqs[len(reqs)-1]
+	if got := countImageParts(last); got != 2 {
 		t.Errorf("last request image parts = %d, want 2 when disabled", got)
+	}
+	text := requestText(last)
+	if strings.Contains(text, "data:image/jpeg;base64,") || strings.Contains(text, "<image data URL omitted:") {
+		t.Errorf("images were rewritten while SWEET_IMAGE_PLACEHOLDER=off")
+	}
+	if !strings.Contains(text, img1) || !strings.Contains(text, img2) {
+		t.Errorf("original image payloads missing while disabled")
+	}
+}
+
+// TestImagesAreNotRewrittenWithinTurn: images that arrive during a turn (tool
+// results) must not rewrite earlier images; the downgrade waits for the next
+// user turn boundary.
+func TestImagesAreNotRewrittenWithinTurn(t *testing.T) {
+	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
+	t.Setenv("SWEET_IMAGE_KEEP", "1")
+	t.Setenv("SWEET_IMAGE_THUMB_DIR", t.TempDir())
+	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
+
+	workDir := t.TempDir()
+	toolImg := largePNG(t, 800, 600, 40, 120, 220)
+	raw, _ := base64.StdEncoding.DecodeString(toolImg)
+	imgPath := filepath.Join(workDir, "shot.png")
+	if err := os.WriteFile(imgPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeImageProvider(t)
+	fake.tool = map[string]any{"name": "read", "args": map[string]any{"path": imgPath}}
+	client, ctx, _, _ := startImageClient(t, fake, HarnessArgs(), workDir)
+	userImg := largePNG(t, 800, 600, 220, 60, 60)
+	promptImageSettle(t, client, ctx, "look", userImg)
+
+	reqs := fake.requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want 2 (prompt + tool result round)", len(reqs))
+	}
+	second := requestText(reqs[1])
+	if !strings.Contains(second, userImg) {
+		t.Errorf("within-turn request rewrote the user image before the turn boundary")
+	}
+	if strings.Contains(second, "data:image/jpeg;base64,") {
+		t.Errorf("within-turn request already carried a thumbnail")
+	}
+	if got := countImageParts(reqs[1]); got != 2 {
+		t.Errorf("second request image parts = %d, want 2 (user + tool result)", got)
+	}
+}
+
+// TestSmallImagesAreKeptIntact: an image already within the thumbnail size is
+// left exactly as it was (sips would otherwise upscale it to the max side).
+func TestSmallImagesAreKeptIntact(t *testing.T) {
+	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
+	t.Setenv("SWEET_IMAGE_KEEP", "1")
+	t.Setenv("SWEET_IMAGE_THUMB_DIR", t.TempDir())
+	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
+
+	fake := newFakeImageProvider(t)
+	client, ctx, _, _ := startImageClient(t, fake, HarnessArgs(), t.TempDir())
+	imgs := []string{
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC",
+	}
+	promptImageSettle(t, client, ctx, "first", imgs[0])
+	promptImageSettle(t, client, ctx, "second", imgs[1])
+
+	reqs := fake.requests()
+	last := requestText(reqs[len(reqs)-1])
+	if !strings.Contains(last, imgs[0]) || !strings.Contains(last, imgs[1]) {
+		t.Errorf("small images were rewritten instead of kept intact")
+	}
+	if strings.Contains(last, "data:image/jpeg;base64,") {
+		t.Errorf("small images were converted to JPEG")
+	}
+}
+
+// TestImageMaxFullHighWaterMark: inside one turn, once the number of
+// full-resolution images exceeds SWEET_IMAGE_MAX_FULL the older ones are
+// downgraded in one batch (the newest KEEP stay intact).
+func TestImageMaxFullHighWaterMark(t *testing.T) {
+	t.Setenv("SWEET_HARNESS_DIR", t.TempDir())
+	t.Setenv("SWEET_IMAGE_KEEP", "1")
+	t.Setenv("SWEET_IMAGE_MAX_FULL", "1")
+	t.Setenv("SWEET_IMAGE_THUMB_DIR", t.TempDir())
+	t.Setenv("SWEET_OUTPUT_DIR", filepath.Join(t.TempDir(), "output"))
+
+	workDir := t.TempDir()
+	toolImg := largePNG(t, 800, 600, 40, 120, 220)
+	raw, _ := base64.StdEncoding.DecodeString(toolImg)
+	imgPath := filepath.Join(workDir, "shot.png")
+	if err := os.WriteFile(imgPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeImageProvider(t)
+	fake.tool = map[string]any{"name": "read", "args": map[string]any{"path": imgPath}}
+	client, ctx, _, _ := startImageClient(t, fake, HarnessArgs(), workDir)
+	userImg := largePNG(t, 800, 600, 220, 60, 60)
+	promptImageSettle(t, client, ctx, "look", userImg)
+
+	reqs := fake.requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	second := requestText(reqs[1])
+	if strings.Contains(second, userImg) {
+		t.Errorf("user image stayed full-size past SWEET_IMAGE_MAX_FULL")
+	}
+	if !strings.Contains(second, "data:image/jpeg;base64,") {
+		t.Errorf("older image was not downgraded to a JPEG thumbnail")
+	}
+	if got := countImageParts(reqs[1]); got != 2 {
+		t.Errorf("second request image parts = %d, want 2 (thumbnail + newest full)", got)
 	}
 }

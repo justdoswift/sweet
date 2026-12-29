@@ -115,7 +115,9 @@ func main() {
 		if req := pendingReload; req != nil {
 			pendingReload = nil
 			_ = client.Close()
-			if err := syscall.Exec(req.Path, req.Args, os.Environ()); err != nil {
+			// /reload is the one moment a resumed session refreshes the
+			// prompt sections frozen for cache stability (AGENTS.md, skills, docs).
+			if err := syscall.Exec(req.Path, req.Args, withEnv(os.Environ(), "SWEET_PROMPT_REFRESH", "1")); err != nil {
 				fmt.Fprintln(os.Stderr, "sweet: reload:", err)
 				code = 1
 			}

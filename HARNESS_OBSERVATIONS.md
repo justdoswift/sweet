@@ -596,8 +596,35 @@
 - **参考**：查了 codex 源码（openai/codex `codex-rs/core/src/tools/handlers/view_image.rs`）：`<image data URL omitted: N bytes>` 是 `view_image` 的日志输出，请求侧对旧图是在压缩时按 `RetainedImageBudget` 从最旧媒体开始截断；omp 用内容哈希 blob + webp；fx 用 image adapter。本次采用「旧图在请求里换占位文本、原图留磁盘」的方式（占位文案沿用 codex 的 `<image data URL omitted: N bytes>`）。
 - **改动位置**：
   - `sweet/harness/extensions/sweet-image-placeholder.ts`（新增）：`context` 钩子里扫描消息副本的 `image` 块（`type === "image"` 且 `data` 为字符串），只保留最新的 `SWEET_IMAGE_KEEP` 张（默认 2），更旧的块替换成 `{type:"text", text:"<image data URL omitted: N bytes>"}`（N=base64 长度×3/4）；`SWEET_IMAGE_PLACEHOLDER=off` 可整体关闭。会话历史不改（context 钩子拿到的是本次请求的消息副本），原图 base64 仍在会话 jsonl 里。
-  - `sweet/harness_image_placeholder_test.go`（新增）：真实 Pi + 假 provider。`TestImagePlaceholderKeepsRecentImages`（`SWEET_IMAGE_KEEP=1`，三次带图 prompt：第一次请求原图完整；最后一次只剩最新一张图、旧图变占位文本、旧图 base64 不再出现、最新图仍在；会话 jsonl 里三张原图都还在）；`TestImagePlaceholderDisabled`（`SWEET_IMAGE_PLACEHOLDER=off` 时两张图都在、无占位）。
+  - `sweet/harness_image_placeholder_test.go`（新增）：真实 Pi + 假 provider。（0.0.90 版测试）`TestImagePlaceholderKeepsRecentImages`、`TestImagePlaceholderDisabled`；0.0.93 起改为缩略图方案，见 OBS-033，测试改名为 `TestImageThumbnailsReplaceOldImagesAtTurnBoundary` 等。
 - **验证**：`cd ~/Documents/coolweb/Sweet && go test ./sweet -run 'TestImagePlaceholder' -v -count=1` 两项 PASS。注意测试里比对占位文本要用 `json.Encoder` + `SetEscapeHTML(false)`，否则 `<`/`>` 被转义成 \u003c/\u003e 误判。
 - **观察内容**：后续真实会话里带图轮次的 `input` tokens、`totalTokens`、首字延迟（assistant 时间戳 − user/toolResult 时间戳）对比；预期 ≥200k 上下文的带图会话首字延迟下降。
 - **护栏指标**：模型对旧图的回看需求（是否出现“看不到图/重新读图”）；`SWEET_IMAGE_KEEP=0` 极端场景；toolResult 里的图片块（截图）被替换后是否影响当轮推理。
 - **待办**：未提交、未发布；未在真实会话里跑上线后 A/B。
+
+### OBS-032 · 系统提示头稳定：tools 排序 + 会话内冻结 project_context/skills/docs（sweet-prompt-stability）
+
+- **状态**：待观察（未提交、未发布）
+- **登记日期**：2026-12-29
+- **背景**：12-28～12-29 Sweet TUI 日志（29 个会话、trace 请求级 usage）显示 12-29 缓存命中率 97.95%（13.6 亿 prompt tokens 中 2782 万未命中）。其中一类失效来自系统提示头变化：29 个会话里 17 个中途改写过系统提示，变化分节次数 `docs` 15、`codemode` 13、`skills` 12、`project_context` 12、`model` 9、`sweet_progress` 7、`tools` 6、`addendum` 6；紧跟变化的 8 次请求共 97 万 token 未命中（中位 13 万）。典型：`20261229-130006-83112` 同一进程内 `tools` 分节从 `codemode → subagent` 翻成 `subagent → codemode`，下一轮 21.9 万 token 全未命中；`20261229-125949-82836` 恢复会话后 `docs/skills/codemode/addendum/tools` 一起变，40.1 万全未命中；`20261229-183604-97716` `project_context`（AGENTS.md）变化后 30.6 万未命中。
+- **改动位置**：
+  - `sweet/harness/extensions/sweet-prompt-stability.ts`（新增）：`before_agent_start` 里（1）把 `sections.tools` 按工具名排序重新渲染（与 Pi 的 `<tools>` 格式一致：`- name: snippet`，末尾 `Additional tools may be available.`）；（2）从 `ctx.sessionManager.buildContextEntries()`（回退 `getEntries()`）读会话里已记录的 system message `sections`，若已有 `project_context`/`skills`/`docs`，就把当前值覆盖回会话快照（会话开始时该分节不存在则清空 `contextFiles`/`skills` 保持缺失）；（3）环境变量 `SWEET_PROMPT_REFRESH=1` 时跳过一次快照恢复（用于 `/reload`）。
+  - `cmd/sweet/main.go`：`/reload` 的 `syscall.Exec` 环境加 `SWEET_PROMPT_REFRESH=1`，让 `/reload` 重新读取 AGENTS.md/skills/docs。
+  - `sweet/harness_prompt_stability_test.go`（新增）：真实 Pi + 假 provider。`TestToolsSectionIsSortedByName`（先注册 `zeta_probe` 再注册 `alpha_probe`，请求里 `<tools>` 仍按字母序且 `alpha_probe` 在前）；`TestPromptSectionsAreFrozenInSession`（首轮写入 AGENTS/skill V1；改磁盘为 V2 后 `--session` 恢复，请求仍为 V1 且会话文件只新增 0 条 system patch；`SWEET_PROMPT_REFRESH=1` 恢复后变成 V3）。
+- **验证**：`go test ./sweet -run 'TestToolsSectionIsSortedByName|TestPromptSectionsAreFrozenInSession' -v -count=1` 两项 PASS；`go test ./cmd/sweet -run 'TestReload|TestImageOnly|TestRejected|TestBusySubmit'`、`go test ./sweet -run 'TestImagePlaceholder|TestPromptSections|TestToolsSection|TestHarness'` 通过。
+- **观察内容**：上线后按同一口径（`~/.local/share/sweet/logs` 最新 summary + trace 的 request 级 `input_tokens/cache_read/cache_write`）统计：系统提示中途变化次数（会话 jsonl 中 role=system 的 `sections` 前后 diff）、紧跟变化的下一请求未命中 token、整体缓存命中率。基线：12-29 命中率 97.95%；17/29 会话有系统提示变化；变化后 8 次请求共 97 万 token 未命中。
+- **护栏指标**：会话中途改 AGENTS.md/装 skill 后，模型是否因沿用旧快照而不知道新规则（需 `/reload` 或新会话）；`tools` 排序是否影响 Pi 的工具声明/执行；中途切换模型（`model` 分节）仍会刷新，属预期。
+
+
+### OBS-033 · 旧图降级为缩略图 + 只在轮边界批量替换（sweet-image-placeholder 重写）
+
+- **状态**：待观察（未提交、未发布）
+- **登记日期**：2026-12-29
+- **背景**：OBS-031 的占位方案（旧图换成文本 `<image data URL omitted: N bytes>`）有两个问题：① 模型完全看不到旧截图；② 规则是「保留最新 2 张、来一张新图就滑一张」，每来一张新截图都会把倒数第 3 张改成占位文本，从那条消息起前缀缓存失效。12-29 真实日志（85 个会话）实测：发新图后的请求平均丢 1.66 万 token 前缀缓存（无新图 0.25 万），带新图请求 29.8% 丢 >1 万，累计 217 万 token 因此重算。另参考 Vercel Labs fx（`vercel-labs/fx` `src/core/images/image_fit/image_fit.zig`、`image_attachments.zig`）：fx 普通截图原样保留（≤5 MiB 且边长 ≤8000px 时 `.keep`），只对超限 PNG 做一次 2000px/JPEG q85 的适配副本，从不逐轮改写历史。
+- **改动位置**：
+  - `sweet/harness/extensions/sweet-image-placeholder.ts`（重写）：旧图不再变文本占位，而是在请求副本里降级成 **JPEG 缩略图**（默认最长边 512px、质量 60，macOS 用 `sips -Z 512 -s format jpeg -s formatOptions 60`，Linux 依次尝试 `magick`/`convert`/`ffmpeg`；缩略图按 base64 内容 sha256 缓存在 `SWEET_IMAGE_THUMB_DIR` 或 `<tmp>/sweet-image-thumbnails`，同一张图每次请求字节完全一致，前缀稳定）。已小于 512px 的图保持原样（sips 会把小图放大，所以先用 `sips -g pixelWidth -g pixelHeight` 判断尺寸）。**触发时机**：只在「新用户轮开始」（`role=user` 消息数增加或消息数变少=压缩）时一次性把除最新 `SWEET_IMAGE_KEEP`（默认 2）张外的旧图全部加入降级集合；同一轮内（工具结果新图到达）不重写任何旧消息，前缀缓存保持命中。轮内设高水位 `SWEET_IMAGE_MAX_FULL`（默认 10）：一轮内全分辨率图超过它时也批量降级一次（防止单轮 30+ 张截图把上下文撑爆）。`SWEET_IMAGE_PLACEHOLDER=off` 关闭；缩略图生成失败时回退到原文本占位。会话 jsonl 不动，原图仍在。
+  - `sweet/harness_image_placeholder_test.go`（重写）：真实 Pi + 假 provider。`TestImageThumbnailsReplaceOldImagesAtTurnBoundary`（`SWEET_IMAGE_KEEP=1`，三次带大图 800×600 prompt：最后一次请求 3 个 image part = 2 张 `data:image/jpeg` 512×384 缩略图 + 最新原 PNG 完整，无文本占位，会话文件仍有三张原图）；`TestImagesAreNotRewrittenWithinTurn`（同一轮内 `read` 工具返回截图后，用户图仍是原图、无缩略图，共 2 张图）；`TestImageMaxFullHighWaterMark`（`SWEET_IMAGE_MAX_FULL=1` 时轮内第二张图到达后旧图立即降级为 JPEG，共 2 个 image part）；`TestSmallImagesAreKeptIntact`（1×1 PNG 不被放大/转换）；`TestImageThumbnailsDisabled`（`SWEET_IMAGE_PLACEHOLDER=off` 两张图原样）。
+- **验证**：`go test ./sweet -run 'TestImageThumbnails|TestImagesAreNotRewrittenWithinTurn|TestSmallImagesAreKeptIntact|TestImageMaxFullHighWaterMark' -v -count=1` 五项 PASS；`go test ./sweet` 全包通过（88.8s）。
+- **模拟预估**（12-29 日志 57 个含图会话，按请求级 usage 模拟「最旧新降级图之后的全部 token 重新计费」）：当前滑窗每图降级累计失效 332 万 token / 233 次；改成轮边界批量后 149 万 / 41 次（`SWEET_IMAGE_MAX_FULL` 不设限时轮内最多累积 39 张全图）；高水位 10 时 181 万 / 55 次、轮内最多 10 张全图。
+- **观察内容**：上线后同口径（`~/.local/share/sweet/logs` 最新 summary + trace 请求级 `input_tokens/cache_read/cache_write`）统计：带新图请求的前缀丢失 token 均值与占比、整体缓存命中率（12-29 基线 97.95%，发新图后平均丢 1.66 万 token）、带图会话平均上下文大小与首字延迟。
+- **护栏指标**：模型对旧截图的回看是否仍能看清（缩略图 512px 文字是否可辨，必要时调 `SWEET_IMAGE_THUMB_SIDE`）；一轮内截图很多时会话上下文是否明显变大（可调低 `SWEET_IMAGE_MAX_FULL`）；`sips`/`magick` 都不可用时是否回退文本占位；缩略图缓存目录是否无限增长（目前按内容哈希累积在 tmp）。
