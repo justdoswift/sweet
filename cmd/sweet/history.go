@@ -183,8 +183,19 @@ func (h *historyRestorer) feed(rm json.RawMessage) {
 			}
 		}
 		if pos, ok := h.positions[m.ToolCallID]; ok && pos.item < len(t.items) && pos.tool < len(t.items[pos.item].tools) {
-			t.items[pos.item].tools[pos.tool].running = false
-			t.items[pos.item].tools[pos.tool].err = m.IsError
+			tc := &t.items[pos.item].tools[pos.tool]
+			tc.running = false
+			tc.err = m.IsError
+			if tc.name == "subagent" && len(m.Details) > 0 {
+				// Settle the children from the saved result: without this a
+				// restored transcript kept every child at the "running" status
+				// the call started with, including ones that finished or
+				// timed out.
+				wrapped, err := json.Marshal(map[string]json.RawMessage{"details": m.Details})
+				if err == nil {
+					tc.finishSubagentCall(wrapped)
+				}
+			}
 		}
 	}
 }

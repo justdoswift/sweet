@@ -30,6 +30,19 @@ func subagentEffectiveStatus(c subagentChild, tc toolCall) string {
 	if status == "" {
 		status = strings.TrimSpace(c.State)
 	}
+	if status == "running" || status == "started" || status == "queued" {
+		// A child's last progress snapshot only says it was running then.
+		// Once the call has ended, that status is stale: settle it from the
+		// result the call carried, so a finished or timed-out child does not
+		// keep reading as running.
+		if tc.running {
+			return status
+		}
+		if c.Error != "" || (c.ExitCode != nil && *c.ExitCode != 0) || tc.err {
+			return "failed"
+		}
+		return "completed"
+	}
 	if status != "" {
 		return status
 	}

@@ -37,7 +37,8 @@ const SUBAGENT_GUIDANCE = [
 	"- Only one top-level `subagent` call is allowed per assistant turn. For parallel fan-out, make that one call: `subagent({ workflow: \"parallel\", args: { tasks: [{ agent: \"sweet-quick\", task: \"...\" }, ...] }, async: false })`, or use a workflow script with `await runs.all([...])`.",
 	"- Always pass `async: false` on subagent launches in Sweet: foreground children stream progress and return into this turn, while background runs finish silently after the turn. Only use `async: true` when the user explicitly asks for background work.",
 	"- Give each child a crisp, self-contained task with exact paths/symbols and the output you need (concise, evidence-based findings).",
-	"- Parallelize read-only work freely; keep edits to one `sweet-worker` at a time per shared area.",
+	"- At most 3 subagents may run at once. Keep every fan-out to 3 tasks or fewer; when there is more to check, do it yourself or wait for a child to finish before starting another.",
+	"- Keep edits to one `sweet-worker` at a time per shared area.",
 ].join("\n");
 
 type AgentDefinition = {

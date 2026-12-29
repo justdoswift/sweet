@@ -99,6 +99,28 @@ func TestSubagentStatusClickOpensListThenDetail(t *testing.T) {
 	}
 }
 
+// A restored transcript settles each subagent call from its saved result:
+// a finished child reads as completed and a timed-out one as failed, instead
+// of both staying "running" from the call's start.
+func TestRestoredSubagentHistorySettlesStatus(t *testing.T) {
+	ui := &tui{width: 100, height: 30, model: "m", toolStarts: map[string]time.Time{}}
+	ui.restoreHistory([]json.RawMessage{
+		json.RawMessage(`{"role":"assistant","content":[{"type":"toolCall","id":"call-done","name":"subagent","arguments":{"agent":"sweet-quick","task":"read-only check"}},{"type":"toolCall","id":"call-timeout","name":"subagent","arguments":{"agent":"sweet-worker","task":"device check"}}]}`),
+		json.RawMessage(`{"role":"toolResult","toolCallId":"call-done","toolName":"subagent","isError":false,"details":{"mode":"single","results":[{"index":0,"agent":"sweet-quick","task":"read-only check","exitCode":0}]}}`),
+		json.RawMessage(`{"role":"toolResult","toolCallId":"call-timeout","toolName":"subagent","isError":true,"details":{}}`),
+	})
+	views := ui.subagentViews()
+	if len(views) != 2 {
+		t.Fatalf("subagent views = %d, want 2: %+v", len(views), views)
+	}
+	if views[0].status != "completed" {
+		t.Fatalf("restored finished child status = %q, want completed", views[0].status)
+	}
+	if views[1].status != "failed" {
+		t.Fatalf("restored timed-out child status = %q, want failed", views[1].status)
+	}
+}
+
 func TestSubagentDetailShowsLiveProgressAndError(t *testing.T) {
 	ui := newSubagentPanelFixture(t)
 	ui.subagentOpen = true
