@@ -556,7 +556,7 @@
 
 ### OBS-028 · pstack /correct 落地：scripts/sweet-verify.sh 一条命令验证 Sweet
 
-- **状态**：已加入仓库（未提交、未发布）
+- **状态**：已撤掉（2026-12-29 用户决定：只对改 Sweet 仓库有用，不解决“让 DeepSeek 更聪明/FHT 通过”的目标，删除 .agents/skills/verify-sweet 与 scripts/sweet-verify.sh）
 - **登记日期**：2026-12-29
 - **背景**：OBS-022 是唯一有效的方向（把规则做成可运行的检查脚本，比提示/文档更能改变 DeepSeek 的行为）。据此给 Sweet 加一条命令级验证。
 - **改动位置**：
