@@ -100,11 +100,18 @@ func renderMarkdownBlocks(src string, width int) ([]markdownBlock, bool) {
 	data := []byte(src)
 	doc := markdownParser().Parser().Parse(textm.NewReader(data))
 	var blocks []markdownBlock
+	prevStart := -1
 	for child := doc.FirstChild(); child != nil; child = child.NextSibling() {
 		start := child.Pos()
-		if start < 0 {
+		// A block's position must be its own start and strictly after the
+		// previous block's. goldmark's GFM table inherits the position of
+		// the paragraph before it, so a table after a paragraph reports the
+		// paragraph's start: caching on that boundary would leave the
+		// prefix stuck and append the paragraph again on every update.
+		if start < 0 || start <= prevStart {
 			return nil, false
 		}
+		prevStart = start
 		sub := &mdBuilder{src: data, width: width}
 		sub.block(child)
 		lines := sub.lines

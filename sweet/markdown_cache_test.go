@@ -49,6 +49,24 @@ func TestMarkdownCacheGrowingStreamMatchesFullRender(t *testing.T) {
 	}
 }
 
+func TestMarkdownCacheStreamingTableAfterParagraph(t *testing.T) {
+	for _, src := range []string{
+		"**发布结果（均 SUCCESS）**\n| 环境 | 服务 |\n|---|---|---|\n| 开发 | api |\n\n说明：完成。",
+		"**发布结果（均 SUCCESS）**\n\n| 环境 | 服务 |\n|---|---|---|\n| 开发 | api |\n\n说明：完成。",
+	} {
+		runes := []rune(src)
+		var cache MarkdownCache
+		for n := 0; n <= len(runes); n++ {
+			part := string(runes[:n])
+			want := RenderMarkdown(part, 60)
+			got := cache.Render(part, 60)
+			if !sameMarkdownLines(got, want) {
+				t.Fatalf("cache render differs at rune %d of %q:\n got=%#v\nwant=%#v", n, src, got, want)
+			}
+		}
+	}
+}
+
 func TestMarkdownCacheWidthChangeAndNonAppendReset(t *testing.T) {
 	full := "## 标题\n\n第一段。\n\n第二段。"
 	var cache MarkdownCache
