@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.87
+- 递归搜索（grep -r、find、du、ls -R）和 git 历史搜索（git grep、git log -S/--all）默认 10 秒上限，超时会打断并提示改用更快的搜索方式，不再等满 300 秒。
+- 新增 search 工具（ripgrep 后端），按内容搜索文件时自动跳过 node_modules/.git/build/jobs。
+- 下载和安装类命令未指定超时时先给 30 秒观察；超时提示按已下载量估算总时长，预计超过 10 分钟就提示先告知用户或换方式。
+
 ## 0.0.86
 - /reload 现在总是重载并重启 Pi，新装的 skills 和扩展无需重开会话即可生效。
 - Sweet 使用独立的 ~/.sweet/agent 配置目录，首次启动从 ~/.pi/agent 复制初始配置，与 Pi 分开。
