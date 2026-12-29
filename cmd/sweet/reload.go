@@ -33,30 +33,6 @@ func reloadExecutable() string {
 	return exe
 }
 
-// sameExecutable reports whether two paths resolve to the same file.
-func sameExecutable(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	ra, err := filepath.EvalSymlinks(a)
-	if err != nil {
-		ra = a
-	}
-	rb, err := filepath.EvalSymlinks(b)
-	if err != nil {
-		rb = b
-	}
-	ia, err := os.Stat(ra)
-	if err != nil {
-		return false
-	}
-	ib, err := os.Stat(rb)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(ia, ib)
-}
-
 // reloadArgs builds the argv for the reloaded binary: the original flags are
 // kept (including --pi for sweet-bolt), and resume flags are replaced by an
 // exact --session path so the same conversation reopens.
@@ -95,7 +71,9 @@ func reloadArgs(path string, original []string, sessionFile string) []string {
 }
 
 // runReloadSlash restarts Sweet on the latest installed version while keeping
-// the current conversation.
+// the current conversation. It always re-execs, even when the running binary
+// is already the latest version, so a fresh Pi process rescans skills,
+// extensions and other startup resources.
 func (t *tui) runReloadSlash() {
 	if t.busy || t.compacting || t.agentSwitching != "" {
 		t.addSlashNote("请等待当前回合结束后再重载")
@@ -104,14 +82,6 @@ func (t *tui) runReloadSlash() {
 	exe := reloadExecutable()
 	if exe == "" {
 		t.addSlashNote("未找到已安装的 Sweet，无法重载")
-		return
-	}
-	current, err := os.Executable()
-	if err != nil {
-		current = ""
-	}
-	if sameExecutable(current, exe) {
-		t.addSlashNote("已是最新版本：sweet " + sweet.Version)
 		return
 	}
 	pendingReload = &reloadRequest{Path: exe, Args: reloadArgs(exe, os.Args, t.sessionFile)}

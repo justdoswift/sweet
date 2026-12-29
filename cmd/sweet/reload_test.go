@@ -102,7 +102,7 @@ func TestReloadSlashRefusesBusyOrCompacting(t *testing.T) {
 	}
 }
 
-func TestReloadSlashReportsMissingInstallAndAlreadyLatest(t *testing.T) {
+func TestReloadSlashReportsMissingInstall(t *testing.T) {
 	t.Setenv("SWEET_INSTALL_ROOT", t.TempDir())
 	pendingReload = nil
 	defer func() { pendingReload = nil }()
@@ -114,8 +114,38 @@ func TestReloadSlashReportsMissingInstallAndAlreadyLatest(t *testing.T) {
 	if len(tui.items) == 0 || !strings.Contains(tui.items[len(tui.items)-1].text, "未找到已安装的 Sweet") {
 		t.Fatalf("missing install note: %+v", tui.items)
 	}
-	if !sameExecutable(os.Args[0], os.Args[0]) {
-		t.Fatal("sameExecutable should match identical paths")
+}
+
+func TestReloadSlashAlwaysReexecsEvenWhenAlreadyLatest(t *testing.T) {
+	t.Setenv("SWEET_INSTALL_ROOT", t.TempDir())
+	root, err := filepath.Abs(os.Getenv("SWEET_INSTALL_ROOT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(root, "versions", "9.9.9", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(binDir, "sweet")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("versions", "9.9.9"), filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	// Make os.Args[0] resolve to the same installed binary as /reload would use.
+	oldArgs := os.Args
+	os.Args = []string{filepath.Join(root, "current", "bin", "sweet"), "--pi", "/x/pi-bolt/pi"}
+	t.Cleanup(func() { os.Args = oldArgs; pendingReload = nil })
+	pendingReload = nil
+
+	tui := &tui{sessionFile: "/sessions/current.jsonl"}
+	tui.runReloadSlash()
+	if pendingReload == nil || !tui.quit {
+		t.Fatalf("reload should re-exec even when already latest: request=%+v quit=%v items=%+v", pendingReload, tui.quit, tui.items)
+	}
+	if pendingReload.Path != filepath.Join(root, "current", "bin", "sweet") {
+		t.Fatalf("reload path = %q", pendingReload.Path)
 	}
 }
 
