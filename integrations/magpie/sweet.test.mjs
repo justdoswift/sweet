@@ -32,6 +32,7 @@ test("registers Sweet with its own agent directory and startup model in settings
     keys: { defaultProvider: "magpie" },
   })
   expect(agent.library).toBeUndefined()
+  expect(agent.icon).toStartWith("data:image/png;base64,")
 })
 
 test("declares the community Agent entry and no host plugin", () => {
