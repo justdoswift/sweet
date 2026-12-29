@@ -81,11 +81,12 @@ func (t *tui) bottomStatusSpans() sweet.Line {
 	return spans
 }
 
-// composerBottomLine draws the input box's bottom border with context usage
-// and average reply speed tucked in at the right, inside the border like the
-// model on top. Narrow borders drop speed first, then the compaction elapsed
-// time, before giving up the whole status label.
-func (t *tui) composerBottomLine(contentW int) sweet.Line {
+// composerBottomLine draws the input box's bottom border with the info icon
+// in the bottom-left corner and context usage plus average reply speed tucked
+// in at the right, inside the border like the model on top. Narrow borders
+// drop the status label first, then the icon itself. It returns the icon's
+// offset and width inside the content line so clicks can reach it.
+func (t *tui) composerBottomLine(contentW int) (line sweet.Line, infoStart, infoW int) {
 	spans := t.bottomStatusSpans()
 	if len(spans) > 0 && contentW < spansWidth(spans)+6 {
 		if len(spans) == 1 {
@@ -101,22 +102,99 @@ func (t *tui) composerBottomLine(contentW int) sweet.Line {
 			}
 		}
 	}
-	labelW := spansWidth(spans)
-	if labelW == 0 || contentW < labelW+6 {
+	plain := func() (sweet.Line, int, int) {
 		n := contentW - 2
 		if n < 0 {
 			n = 0
 		}
-		return sweet.Line{{Text: "╰" + strings.Repeat("─", n) + "╯", Style: "2"}}
+		return sweet.Line{{Text: "╰" + strings.Repeat("─", n) + "╯", Style: "2"}}, -1, 0
 	}
-	dashes := contentW - labelW - 5
-	line := sweet.Line{{Text: "╰" + strings.Repeat("─", dashes), Style: "2"}}
-	line = append(line, sweet.Span{Text: " "})
-	line = append(line, spans...)
+	const prefixW = 5 // "╰─ ⓘ "
+	if contentW < prefixW+1 {
+		return plain()
+	}
+	labelW := spansWidth(spans)
+	line = sweet.Line{{Text: "╰─ ", Style: "2"}, {Text: "ⓘ"}, {Text: " ", Style: "2"}}
+	infoStart, infoW = 3, 1
+	// The status needs " " + spans + " ─╯" after at least one dash.
+	if labelW > 0 && contentW >= labelW+prefixW+5 {
+		dashes := contentW - labelW - prefixW - 4
+		line = append(line, sweet.Span{Text: strings.Repeat("─", dashes), Style: "2"})
+		line = append(line, sweet.Span{Text: " "})
+		line = append(line, spans...)
+		line = append(line,
+			sweet.Span{Text: " "},
+			sweet.Span{Text: "─", Style: "2"},
+			sweet.Span{Text: "╯", Style: "2"},
+		)
+		return line, infoStart, infoW
+	}
 	line = append(line,
-		sweet.Span{Text: " "},
-		sweet.Span{Text: "─", Style: "2"},
+		sweet.Span{Text: strings.Repeat("─", contentW-prefixW-1), Style: "2"},
 		sweet.Span{Text: "╯", Style: "2"},
 	)
-	return line
+	return line, infoStart, infoW
+}
+
+// onInfoMouse closes the version popup on any mouse press while it is open;
+// a press on the ⓘ icon is handled by clickAt once it is closed.
+func (t *tui) onInfoMouse(k keyEvent) bool {
+	if !t.infoOpen {
+		return false
+	}
+	if k.release {
+		return true
+	}
+	t.infoOpen = false
+	return true
+}
+
+// infoLines draws the version and agent popup above the composer, opened by
+// clicking the ⓘ icon in the composer's bottom-left corner.
+func (t *tui) infoLines(w int) []sweet.Line {
+	inner := w - 2
+	if inner < 16 {
+		return nil
+	}
+	usable := inner - 2
+	border := func(left, right string) sweet.Line {
+		return sweet.Line{{Text: left + strings.Repeat("─", inner) + right, Style: "2"}}
+	}
+	var out []sweet.Line
+	out = append(out, border("╭", "╮"))
+	addRow := func(spans []sweet.Span) {
+		line := sweet.Line{{Text: "│", Style: "2"}, {Text: " "}}
+		line = append(line, spans...)
+		if pad := usable - spansWidth(spans); pad > 0 {
+			line = append(line, sweet.Span{Text: strings.Repeat(" ", pad)})
+		}
+		line = append(line, sweet.Span{Text: " "}, sweet.Span{Text: "│", Style: "2"})
+		out = append(out, line)
+	}
+	title := "Sweet"
+	hint := "Esc 关闭"
+	header := []sweet.Span{{Text: title, Style: "1"}}
+	if gap := usable - sweet.DisplayWidth(title) - sweet.DisplayWidth(hint); gap >= 2 {
+		header = append(header, sweet.Span{Text: strings.Repeat(" ", gap)}, sweet.Span{Text: hint, Style: "2"})
+	}
+	addRow(header)
+	out = append(out, border("├", "┤"))
+	rows := [][2]string{
+		{"版本", sweet.Version},
+		{"Agent", agentDisplayLabel(t.agentDisplayName())},
+	}
+	for _, row := range rows {
+		label := fitText(row[0], 8)
+		pad := 8 - sweet.DisplayWidth(label) + 2
+		if pad < 2 {
+			pad = 2
+		}
+		addRow([]sweet.Span{
+			{Text: label, Style: "2"},
+			{Text: strings.Repeat(" ", pad)},
+			{Text: row[1]},
+		})
+	}
+	out = append(out, border("╰", "╯"))
+	return out
 }

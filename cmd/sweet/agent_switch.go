@@ -50,6 +50,19 @@ func (t *tui) agentDisplayName() string {
 	return sweetAgentName()
 }
 
+// agentDisplayLabel formats a runtime name for people, e.g. "sweet-bolt"
+// becomes "Sweet-Bolt" in the version popup.
+func agentDisplayLabel(name string) string {
+	parts := strings.Split(strings.TrimSpace(name), "-")
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		parts[i] = strings.ToUpper(p[:1]) + p[1:]
+	}
+	return strings.Join(parts, "-")
+}
+
 func normalizeAgentName(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
 	switch name {

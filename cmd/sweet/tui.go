@@ -356,6 +356,11 @@ type tui struct {
 	agentName   string
 	agentPicker agentPicker
 
+	// Version/agent info popup opened by clicking the ⓘ icon in the
+	// composer's bottom-left corner.
+	infoOpen bool
+	infoHit  struct{ row, x1, x2 int }
+
 	// /tree and /fork picker, and the result of navigating the session
 	// tree through the hidden Pi extension command.
 	sessionPicker sessionPicker
@@ -961,6 +966,12 @@ func (t *tui) onKey(k keyEvent) {
 	if k.kind != keyMouse {
 		t.clearSelection()
 		t.clearCopiedNotice()
+	}
+	if t.infoOpen && k.kind != keyMouse {
+		if k.kind == keyEsc || k.kind == keyCtrlC || k.kind == keyEnter {
+			t.infoOpen = false
+		}
+		return
 	}
 	if t.agentPicker.open && k.kind != keyMouse {
 		t.onAgentPickerKey(k)
@@ -1612,6 +1623,9 @@ func (t *tui) chooseModel() {
 // painted screen. Releasing a drag copies the selected text immediately, as
 // Amp does; a plain click still toggles tools or opens the model picker.
 func (t *tui) onMouse(k keyEvent) {
+	if t.onInfoMouse(k) {
+		return
+	}
 	if t.onAgentPickerMouse(k) {
 		return
 	}
@@ -1753,6 +1767,10 @@ func (t *tui) clearCopiedNotice() {
 }
 
 func (t *tui) clickAt(p cellPos) {
+	if t.infoHit.row == p.y && p.x >= t.infoHit.x1 && p.x <= t.infoHit.x2 {
+		t.infoOpen = !t.infoOpen
+		return
+	}
 	if t.slashVisible() {
 		if idx, ok := t.slashHits[p.y]; ok {
 			matches := t.slashMatches()
@@ -3353,6 +3371,9 @@ func (t *tui) buildFrame() *frameOutput {
 	if t.agentPicker.open {
 		panel = t.agentPickerLines(contentW)
 	}
+	if t.infoOpen {
+		panel = t.infoLines(contentW)
+	}
 	if t.statsOpen {
 		panel = t.statsLines(contentW)
 	}
@@ -3466,6 +3487,7 @@ func (t *tui) buildFrame() *frameOutput {
 	t.modelHit.row, t.modelHit.x1, t.modelHit.x2 = 0, 0, 0
 	t.checklistHit.row, t.checklistHit.x1, t.checklistHit.x2 = 0, 0, 0
 	t.subagentStatusHit.row, t.subagentStatusHit.x1, t.subagentStatusHit.x2 = 0, 0, 0
+	t.infoHit.row, t.infoHit.x1, t.infoHit.x2 = 0, 0, 0
 	t.agentPicker.top, t.agentPicker.bottom = 0, 0
 	t.agentPicker.hits = map[int]int{}
 
@@ -3612,7 +3634,13 @@ func (t *tui) buildFrame() *frameOutput {
 		t.subagentStatusHit.x1 = left + statusStart + 1
 		t.subagentStatusHit.x2 = t.subagentStatusHit.x1 + statusW - 1
 	}
-	put(h, t.composerBottomLine(contentW))
+	bottomLine, infoStart, infoW := t.composerBottomLine(contentW)
+	put(h, bottomLine)
+	if infoStart >= 0 && infoW > 0 {
+		t.infoHit.row = h
+		t.infoHit.x1 = left + infoStart + 1
+		t.infoHit.x2 = t.infoHit.x1 + infoW - 1
+	}
 	for i, line := range queuedLines {
 		put(queueTop+i, boxRow(line))
 	}
