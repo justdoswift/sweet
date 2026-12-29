@@ -8,7 +8,7 @@ Sweet 是一个独立的终端 coding agent：Go 写的 TUI 通过 JSONL RPC 驱
 curl -fsSL https://github.com/justdoswift/sweet/releases/latest/download/install.sh | sh
 ```
 
-Sweet 的模型与配置放在自己的 `~/.sweet/agent/`（`models.json`、`settings.json`、`auth.json`、`sessions/`），与 Pi 的 `~/.pi/agent/` 分开。可用 `SWEET_AGENT_DIR` 覆盖；首次启动时如果 `~/.sweet/agent/` 里缺少这些文件，会从 `~/.pi/agent/` 复制一份作为初始配置。配合 magpie 使用时，安装 `integrations/magpie` 里的 Sweet agent 插件（`magpie plugin add <路径>`）即可在 magpie 里给 Sweet 选模型。
+Sweet 的模型与配置放在自己的 `~/.sweet/agent/`（`models.json`、`settings.json`、`auth.json`、`sessions/`），与 Pi 的 `~/.pi/agent/` 分开。可用 `SWEET_AGENT_DIR` 覆盖；首次启动时如果 `~/.sweet/agent/` 里缺少这些文件，会从 `~/.pi/agent/` 复制一份作为初始配置。配合 magpie 使用时，安装 Sweet agent 插件即可在 magpie 里给 Sweet 选模型：`magpie plugin add github:justdoswift/sweet-magpie`（插件独立仓库 https://github.com/justdoswift/sweet-magpie，本仓库 `integrations/magpie` 是同一份源码）。
 
 安装位置是 `~/.local/share/sweet/versions/<version>/`，`~/.local/share/sweet/current` 指向当前版本，`~/.local/bin/sweet` 是指向它的快捷方式。请确保 `~/.local/bin` 在 PATH 里。
 
