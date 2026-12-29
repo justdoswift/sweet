@@ -578,3 +578,13 @@
 - **验证**：真实事故命令 `grep -rl "sweet-analysis" ~/Documents/coolweb ~/worktrees ~/.sweet` 10.0s 被打断并带回提示；`tools.search` 同场景约 6s 返回；真实模型直接调用 `tools.search` 11.8s 完成（此前同任务 146s）。
 - **测试**：`sweet/harness_search_timeout_test.go`、`sweet/harness_search_tool_test.go`、`sweet/harness_network_timeout_test.go`；`go test ./sweet -run "TestHarness|TestToolLayer"` 通过。
 - **原始数据**：`todo.md`、`sweet/harness/extensions/sweet-tools.ts`。
+### OBS-030 · 循环防护：同一工具调用连续重复时提示并拦截（sweet-loop-guard）
+
+- **状态**：已加入仓库（未提交、未发布）
+- **登记日期**：2026-12-29
+- **背景**：Gexi Sweet App 卡死排查会话（~/.local/share/sweet/logs/20261229-105905-39229-tui.jsonl）里，模型连续 16 轮输出几乎相同的进度文本，其中第 7–16 轮的 codemode 脚本 md5 完全相同（df968e17 ×8，命令是 grep -rn "func (w *workspace) onMain" -A10 workspace.go），连续 10 次跑同一条命令，直到第 17 轮才自己说“我一直在重复同一条命令，先停下换方法”。真实日志基线：10 个会话里最长“连续相同顶层调用”为 8（事故会话）、3（Jenkins curl 轮询，正常）、其余 0。
+- **改动位置**：
+  - sweet/harness/extensions/sweet-loop-guard.ts（新增）：tool_call 里按「工具名 + 归一化参数」算签名，连续相同计数；≥3（SWEET_LOOP_GUARD_NUDGE）在 tool_result 里追加 [loop guard] 提示（同时写入 structuredContent.output，codemode 模型可见）；≥5（SWEET_LOOP_GUARD_BLOCK）直接 block: true 并给出理由“已重复 N 次、不会产生新信息，请换方法或告诉用户卡在哪里”；只统计顶层调用（parentToolCallId 为空），before_agent_start 重置计数，SWEET_LOOP_GUARD=0 关闭。
+  - sweet/harness_loop_guard_test.go（新增）：真实 Pi + 假 provider 连续重复同一 codemode 调用——第 3 次后结果带 [loop guard] 提示，第 5 次被拦截（“will not produce new information”）；只调用 2 次不出现提示。
+- **验证**：go test ./sweet -run TestLoopGuard -v 通过；go test ./sweet -run "TestHarness|TestToolLayer|TestLoopGuard|TestCodemode" 通过（58s）。
+- **原始数据**：sweet/harness/extensions/sweet-loop-guard.ts、sweet/harness_loop_guard_test.go。
