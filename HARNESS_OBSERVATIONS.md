@@ -588,3 +588,16 @@
   - sweet/harness_loop_guard_test.go（新增）：真实 Pi + 假 provider 连续重复同一 codemode 调用——第 3 次后结果带 [loop guard] 提示，第 5 次被拦截（“will not produce new information”）；只调用 2 次不出现提示。
 - **验证**：go test ./sweet -run TestLoopGuard -v 通过；go test ./sweet -run "TestHarness|TestToolLayer|TestLoopGuard|TestCodemode" 通过（58s）。
 - **原始数据**：sweet/harness/extensions/sweet-loop-guard.ts、sweet/harness_loop_guard_test.go。
+### OBS-031 · 历史图片占位：旧图在请求里换成文本，原图留在会话文件（sweet-image-placeholder）
+
+- **状态**：已加入仓库（未提交、未发布）
+- **登记日期**：2026-12-29
+- **背景**：用户上传 2 张截图后首字延迟 1分26秒。查会话 `~/.sweet/agent/sessions/--Users-gepeng-gitlab--/2026-12-29T02-07-56-904Z_01a2bf8d-e3e8-7228-957a-38d4e5cb6200.jsonl`：那条 user 消息带 2 个 image block（PNG 1280×849，base64 776KB + 1018KB），该轮 usage `input=15242 / cacheRead=218880 / totalTokens=234536`（平时纯文本轮 input 约 900–1,000）；整段会话累计 71 个图片块、34.25MB base64。会话内按上下文分桶的首字延迟中位数：50–100k 14.4s（n=10）、100–200k 24.7s（n=61）、≥200k 51.9s（n=61），首字延迟与 totalTokens 相关系数 0.80，与本轮新增 input token 仅 0.11。同模型跨会话抽样（openkodo-cache/deepseek-v4.1-flash-1214，n=3331）上下文 5 万→30 万首字中位仅 6.9s→11.7s，说明该会话偏慢也有网关/模型状态因素。
+- **参考**：查了 codex 源码（openai/codex `codex-rs/core/src/tools/handlers/view_image.rs`）：`<image data URL omitted: N bytes>` 是 `view_image` 的日志输出，请求侧对旧图是在压缩时按 `RetainedImageBudget` 从最旧媒体开始截断；omp 用内容哈希 blob + webp；fx 用 image adapter。本次采用「旧图在请求里换占位文本、原图留磁盘」的方式（占位文案沿用 codex 的 `<image data URL omitted: N bytes>`）。
+- **改动位置**：
+  - `sweet/harness/extensions/sweet-image-placeholder.ts`（新增）：`context` 钩子里扫描消息副本的 `image` 块（`type === "image"` 且 `data` 为字符串），只保留最新的 `SWEET_IMAGE_KEEP` 张（默认 2），更旧的块替换成 `{type:"text", text:"<image data URL omitted: N bytes>"}`（N=base64 长度×3/4）；`SWEET_IMAGE_PLACEHOLDER=off` 可整体关闭。会话历史不改（context 钩子拿到的是本次请求的消息副本），原图 base64 仍在会话 jsonl 里。
+  - `sweet/harness_image_placeholder_test.go`（新增）：真实 Pi + 假 provider。`TestImagePlaceholderKeepsRecentImages`（`SWEET_IMAGE_KEEP=1`，三次带图 prompt：第一次请求原图完整；最后一次只剩最新一张图、旧图变占位文本、旧图 base64 不再出现、最新图仍在；会话 jsonl 里三张原图都还在）；`TestImagePlaceholderDisabled`（`SWEET_IMAGE_PLACEHOLDER=off` 时两张图都在、无占位）。
+- **验证**：`cd ~/Documents/coolweb/Sweet && go test ./sweet -run 'TestImagePlaceholder' -v -count=1` 两项 PASS。注意测试里比对占位文本要用 `json.Encoder` + `SetEscapeHTML(false)`，否则 `<`/`>` 被转义成 \u003c/\u003e 误判。
+- **观察内容**：后续真实会话里带图轮次的 `input` tokens、`totalTokens`、首字延迟（assistant 时间戳 − user/toolResult 时间戳）对比；预期 ≥200k 上下文的带图会话首字延迟下降。
+- **护栏指标**：模型对旧图的回看需求（是否出现“看不到图/重新读图”）；`SWEET_IMAGE_KEEP=0` 极端场景；toolResult 里的图片块（截图）被替换后是否影响当轮推理。
+- **待办**：未提交、未发布；未在真实会话里跑上线后 A/B。
