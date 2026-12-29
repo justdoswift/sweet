@@ -159,3 +159,32 @@ func TestFailedSteerRestoresAfterExistingDraft(t *testing.T) {
 		t.Fatalf("failure note = %q", note)
 	}
 }
+
+func TestImageOnlySubmitDoesNotInjectPlaceholderText(t *testing.T) {
+	client, logPath := newPromptDeliveryFakePi(t, "started", false)
+	tui := &tui{
+		client: client, responses: make(chan cmdResult, 4),
+		width: 100, height: 24, model: "m",
+	}
+	img := sweet.Image{Type: "image", Data: "abc", MimeType: "image/png"}
+	tui.images = []sweet.Image{img}
+	tui.submit()
+	r := waitPromptResult(t, tui)
+	if r.text != "" {
+		t.Fatalf("submitted text = %q, want empty when only images were attached", r.text)
+	}
+	cmds := readFakeCommands(t, logPath)
+	if len(cmds) != 1 || cmds[0]["type"] != "prompt" {
+		t.Fatalf("commands = %+v, want one prompt", cmds)
+	}
+	if msg, _ := cmds[0]["message"].(string); msg != "" {
+		t.Fatalf("prompt message = %q, want empty", msg)
+	}
+	images, _ := cmds[0]["images"].([]any)
+	if len(images) != 1 {
+		t.Fatalf("prompt images = %+v, want the attached image", cmds[0]["images"])
+	}
+	if users := userItemTexts(tui.items); len(users) != 1 || users[0] != "[图片 1]" {
+		t.Fatalf("user transcript = %+v, want only the image label", users)
+	}
+}

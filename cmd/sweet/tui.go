@@ -1951,16 +1951,16 @@ func (t *tui) submit() {
 	if text == "" && len(t.images) == 0 {
 		return
 	}
-	if text == "" {
-		text = "这张图片里是什么？"
-	}
 	if strings.HasPrefix(text, "/") && t.handleSlashSubmit(text) {
 		return
 	}
 	shown := text
 	if len(t.images) > 0 {
 		labels := t.attachmentLabels(1000)
-		shown = strings.Join(labels, " ") + " " + text
+		shown = strings.Join(labels, " ")
+		if text != "" {
+			shown += " " + text
+		}
 	}
 	images := append([]sweet.Image(nil), t.images...)
 	t.images = nil
