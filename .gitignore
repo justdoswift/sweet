@@ -7,3 +7,4 @@ eval/
 jobs/
 jobs-rs/
 ui/
+node_modules/
