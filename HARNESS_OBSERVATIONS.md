@@ -590,7 +590,7 @@
 - **原始数据**：sweet/harness/extensions/sweet-loop-guard.ts、sweet/harness_loop_guard_test.go。
 ### OBS-031 · 历史图片占位：旧图在请求里换成文本，原图留在会话文件（sweet-image-placeholder）
 
-- **状态**：已加入仓库（未提交、未发布）
+- **状态**：已发布 0.0.90（2026-12-29），待观察
 - **登记日期**：2026-12-29
 - **背景**：用户上传 2 张截图后首字延迟 1分26秒。查会话 `~/.sweet/agent/sessions/--Users-gepeng-gitlab--/2026-12-29T02-07-56-904Z_01a2bf8d-e3e8-7228-957a-38d4e5cb6200.jsonl`：那条 user 消息带 2 个 image block（PNG 1280×849，base64 776KB + 1018KB），该轮 usage `input=15242 / cacheRead=218880 / totalTokens=234536`（平时纯文本轮 input 约 900–1,000）；整段会话累计 71 个图片块、34.25MB base64。会话内按上下文分桶的首字延迟中位数：50–100k 14.4s（n=10）、100–200k 24.7s（n=61）、≥200k 51.9s（n=61），首字延迟与 totalTokens 相关系数 0.80，与本轮新增 input token 仅 0.11。同模型跨会话抽样（openkodo-cache/deepseek-v4.1-flash-1214，n=3331）上下文 5 万→30 万首字中位仅 6.9s→11.7s，说明该会话偏慢也有网关/模型状态因素。
 - **参考**：查了 codex 源码（openai/codex `codex-rs/core/src/tools/handlers/view_image.rs`）：`<image data URL omitted: N bytes>` 是 `view_image` 的日志输出，请求侧对旧图是在压缩时按 `RetainedImageBudget` 从最旧媒体开始截断；omp 用内容哈希 blob + webp；fx 用 image adapter。本次采用「旧图在请求里换占位文本、原图留磁盘」的方式（占位文案沿用 codex 的 `<image data URL omitted: N bytes>`）。
