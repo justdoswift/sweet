@@ -565,3 +565,16 @@
 - **验证**：正跑 PASS（go test、linux 构建、15 个扩展、版本戳、4 个 drive 全过，约 10s）；负向测试把 `HarnessVersion` 临时改成 9.9.9 → exit 1 并报 `FAIL HarnessVersion 9.9.9 vs VERSIONS.md 0.0.3`，还原后 PASS。
 - **备注**：首次实现用 `strings … | grep -q` 在 `set -o pipefail` 下因 SIGPIPE 误报全部扩展未嵌入，改为先缓存 strings 输出再匹配。
 - **原始数据**：`scripts/sweet-verify.sh`、`.agents/skills/verify-sweet/`。
+
+### OBS-029 · 搜索超时（10s）+ 网络/安装首探（30s，上限 10 分钟）+ tools.search
+
+- **状态**：已加入仓库（未提交、未发布）
+- **登记日期**：2026-12-29
+- **背景**：`todo.md` 记录了一次 `grep -rl ... ~/Documents/coolweb ~/worktrees ~/.sweet` 扫大目录跑满 300s 默认超时被杀。分析 Sweet 真实会话日志（排除当次会话）：递归搜索 359 次共 1311s（最长 300s×2、163s）、网络/安装 43 次共 614s（最长 191s、90s、87s）、git 历史搜索 47 次共 83s（最长 60s）；长 sleep 轮询（45 次，均来自实验脚本）按要求忽略。
+- **改动位置**（`sweet/harness/extensions/sweet-tools.ts`）：
+  - 递归搜索（grep -r/-R、rg、ag、ack、find、fd、tree、du、ls -R）与 git 历史搜索（git grep、git log -S/-G/--pickaxe/--all）统一压到 `SWEET_SEARCH_TIMEOUT`（默认 10s），显式更大的 timeout 也会被压；超时结果（写进 structuredContent.output）提示不要盲目重试，改用 `tools.search`、缩小路径、排除 node_modules/.git/build/jobs、git 历史加路径/版本范围；都压不到 10s 内就告诉用户并询问是否接受长时间检索。
+  - 网络/安装命令（curl/wget、git clone/fetch/pull/push、npm/pnpm/yarn/pip/brew/cargo/go get|install|mod download、uv 等）：未显式传 timeout 时首探 30s（`SWEET_NETWORK_TIMEOUT`），显式 timeout 最高 600s（`SWEET_NETWORK_MAX_TIMEOUT`）；超时提示要求按已下载量估算速度与总时长，预测超过 10 分钟就告警用户并换方式（更快镜像/更小范围/跳过），否则用显式 timeout 或 background 继续。
+  - 新增 `search` 工具（ripgrep 后端，缺 rg 时回退 Node 遍历；默认尊重 .gitignore、跳过隐藏文件与 node_modules/.git/build/jobs；支持 glob/ignoreCase/literal/filesOnly/maxResults），promptGuidelines 引导优先用 `tools.search` 而非 grep -r。
+- **验证**：真实事故命令 `grep -rl "sweet-analysis" ~/Documents/coolweb ~/worktrees ~/.sweet` 10.0s 被打断并带回提示；`tools.search` 同场景约 6s 返回；真实模型直接调用 `tools.search` 11.8s 完成（此前同任务 146s）。
+- **测试**：`sweet/harness_search_timeout_test.go`、`sweet/harness_search_tool_test.go`、`sweet/harness_network_timeout_test.go`；`go test ./sweet -run "TestHarness|TestToolLayer"` 通过。
+- **原始数据**：`todo.md`、`sweet/harness/extensions/sweet-tools.ts`。

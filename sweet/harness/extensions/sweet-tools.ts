@@ -18,6 +18,9 @@
  *          fails with Pi's validation error, which names the expected parameter.
  *
  * Settings (environment): SWEET_BASH_TIMEOUT / OPPI_BASH_TIMEOUT (seconds, default 300),
+ * SWEET_SEARCH_TIMEOUT / OPPI_SEARCH_TIMEOUT (seconds, default 10, caps recursive and git history searches),
+ * SWEET_NETWORK_TIMEOUT / OPPI_NETWORK_TIMEOUT (seconds, default 30, first timeout for downloads/installs),
+ * SWEET_NETWORK_MAX_TIMEOUT / OPPI_NETWORK_MAX_TIMEOUT (seconds, default 600, ceiling for downloads/installs),
  * SWEET_MAX_OUTPUT_CHARS / OPPI_MAX_OUTPUT_CHARS (default 12000),
  * SWEET_OUTPUT_DIR / OPPI_OUTPUT_DIR (default /tmp/sweet-output),
  * SWEET_TIME_BUDGET_SEC (total run budget), SWEET_BUDGET_RESERVE_FRACTION (default 0.2),
@@ -402,6 +405,44 @@ function resourceHint(run: ShellRun): string | undefined {
 	return "[resource hint] process was killed, which often means memory exhaustion (OOM) in a constrained container. Check available CPU/memory (nproc; /sys/fs/cgroup/memory.max) and lower build/test parallelism or run sequentially before retrying.";
 }
 
+// Recursive search commands (grep -r, find, rg, fd, tree, du, ls -R) are easy to
+// point at a huge tree by mistake and then run for minutes. Cap them at a short
+// search timeout and, when they hit it, tell the model to reconsider the search
+// (narrower path, exclusions, or a faster tool/script) instead of retrying blind.
+const SEARCH_TIMEOUT_S = num(["SWEET_SEARCH_TIMEOUT", "OPPI_SEARCH_TIMEOUT"], 10);
+// Downloads and installs can sit on a slow network for minutes without any
+// visible progress. Give them a short first timeout so the model checks the
+// observed speed before committing to a long wait, and a hard ceiling beyond
+// which it must warn the user or switch approach.
+const NETWORK_TIMEOUT_S = num(["SWEET_NETWORK_TIMEOUT", "OPPI_NETWORK_TIMEOUT"], 30);
+const NETWORK_MAX_TIMEOUT_S = num(["SWEET_NETWORK_MAX_TIMEOUT", "OPPI_NETWORK_MAX_TIMEOUT"], 600);
+const NETWORK_COMMAND_RE =
+	/(?:^|[;&|]\s*|\n\s*)(?:sudo\s+)?(?:(?:apt-get|apt|pip3?|python3?\s+-m\s+pip|npm|pnpm|yarn|brew|cargo|gem|composer|bundle|rustup)\s+(?:install|ci|add|update|upgrade)|uv\s+(?:pip\s+)?(?:install|add)|go\s+(?:get|install|mod\s+download)|git\s+(?:clone|fetch|pull|push)|curl|wget)\b/i;
+
+function isNetworkCommand(command: string): boolean {
+	return NETWORK_COMMAND_RE.test(command);
+}
+
+function isSearchCommand(command: string): boolean {
+	const cmd = command.replace(/\s+/g, " ").trim();
+	const recursiveGrep = /\b(?:grep|egrep|fgrep)\b/.test(cmd) && (/(?:^|\s)-[A-Za-z]*[rR]/.test(cmd) || /\s--recursive\b/.test(cmd));
+	const recursiveOther =
+		/\b(?:rg|ag|ack|find|fd|tree)\b/.test(cmd) || /\bls\b[^|;&]*\s-[A-Za-z]*R/.test(cmd) || /\bdu\b[^|;&]*\s-[A-Za-z]*[sh]/.test(cmd);
+	// Git history searches (pickaxe, all refs, git grep) scan far more than the
+	// working tree and get the same short search timeout.
+	const gitHistory = /\bgit\s+(?:grep\b|log\b[^|;&]*\s(?:-S|-G|--pickaxe|--all)\b)/.test(cmd);
+	return recursiveGrep || recursiveOther || gitHistory;
+}
+
+let fasterSearchTool: string | undefined;
+function fasterSearchHint(): string {
+	if (fasterSearchTool === undefined) {
+		const probe = spawnSync("sh", ["-c", "command -v rg >/dev/null 2>&1 && echo rg; command -v fd >/dev/null 2>&1 && echo fd"], { encoding: "utf8", timeout: 2000 });
+		fasterSearchTool = (probe.stdout || "").trim().split(/\s+/).filter(Boolean).join(", ");
+	}
+	return fasterSearchTool ? `Faster tools on this machine: ${fasterSearchTool}.` : "No faster search tool (rg/fd) found on PATH.";
+}
+
 function formatSeconds(s: number): string {
 	return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
 }
@@ -444,6 +485,8 @@ function bashTool() {
 			`Use tools.bash({command, background: true}) for commands that may take more than about 20s (builds, tests, releases, CI/Jenkins waits). It returns pid, log_path and status_path immediately. Do other independent work, then check each job at most once in a single short bash call (cat status_path; tail log_path); start all independent jobs first and check them together. Never wait with multi-minute sleep or polling loops (sleep 250, while kill -0, for i in $(seq ...)): do not wrap long commands in for/while sleep polling loops. Keep any explicit foreground wait under about 20s per call (sleep <= 20); if a loop is unavoidable, use an interval of at least 20s and one bounded pass rather than rapid polling.`,
 			`When iterating on edits, run only the affected tests/packages and keep caches enabled (for Go omit -count=1 while iterating); run the full suite once at the end on the final tree. Never rerun an unchanged full test or build after formatting, docs, or git-status checks.`,
 			`Before launching parallel builds or test workers, check available CPU/memory and cap concurrency to fit with headroom; if a command is killed by SIGKILL or exit 137 without output, assume OOM and reduce parallelism or run sequentially before retrying.`,
+			`Recursive search commands (grep -r, rg, find, fd, tree, du) and git history searches (git grep, git log -S/-G/--all) are stopped after ${SEARCH_TIMEOUT_S}s instead of the default timeout. When one is cut off, do not retry it blind: use tools.search, narrow the path, exclude node_modules/.git/build/jobs, or limit the git path/revision range. If none of those gets it under ${SEARCH_TIMEOUT_S}s, tell the user what you searched and ask whether they accept a long-running search.`,
+			`Download/install commands (curl, wget, git clone/fetch/pull/push, npm/pip/go install/get) get a ${NETWORK_TIMEOUT_S}s first timeout when no timeout is given. When one is cut off, estimate its speed from what it already fetched and project the total time: if the projection is over 10 minutes, warn the user with the estimate and switch approach (faster mirror/source, smaller scope, or skip it); otherwise rerun with an explicit timeout (at most ${NETWORK_MAX_TIMEOUT_S}s) or background: true.`,
 		],
 		parameters: bashSchema,
 		outputSchema: bashOutputSchema,
@@ -489,6 +532,15 @@ function bashTool() {
 						);
 					}
 				}
+			}
+			const search = isSearchCommand(params.command);
+			if (search && timeoutS > SEARCH_TIMEOUT_S) timeoutS = SEARCH_TIMEOUT_S;
+			const network = isNetworkCommand(params.command);
+			if (network && !search) {
+				// No explicit timeout: give a 30s first look so speed can be judged.
+				// Explicit timeout is respected up to the 10 minute ceiling.
+				if (requested === undefined && timeoutS > NETWORK_TIMEOUT_S) timeoutS = NETWORK_TIMEOUT_S;
+				else if (timeoutS > NETWORK_MAX_TIMEOUT_S) timeoutS = NETWORK_MAX_TIMEOUT_S;
 			}
 			if (params.background === true) {
 				if (budget && setup) {
@@ -540,18 +592,32 @@ function bashTool() {
 				unlinkSync(run.outputFile);
 			} catch {}
 			output = truncateMiddle(output, MAX_OUTPUT_CHARS, fullPath).text;
+			const searchTimeoutNote =
+				run.timedOut && search
+					? `[search timeout: this search was stopped after ${formatSeconds(timeoutS)} instead of waiting for the full timeout. Do not simply rerun it with a larger timeout. Work out why it is slow: use the search tool (tools.search, ripgrep-backed, skips node_modules/.git/build/jobs), narrow the path, exclude node_modules/.git/build/jobs (--exclude-dir / -prune), or write a small script. For git history searches, limit the path or revision range (git log -S PATTERN -- PATH, git log --oneline -n 20 -- PATH). ${fasterSearchHint()} If no approach can bring it under ${SEARCH_TIMEOUT_S}s, tell the user what you are searching for and ask whether they accept a long-running search; do not keep waiting on it.]`
+					: undefined;
+			const networkTimeoutNote =
+				run.timedOut && network && !search
+					? `[network timeout: this download/install command was stopped after ${formatSeconds(timeoutS)}. Estimate its speed from what it already fetched (bytes or log lines so far) and project the total time. If the projection is over 10 minutes, warn the user with the estimate and switch approach (faster mirror/source, smaller scope, or skip it). If it is projected to finish sooner, rerun it with an explicit timeout in seconds, or start it in the background: true — downloads usually resume from the local cache.]`
+					: undefined;
 			const notes: string[] = [];
 			if (run.aborted) notes.push("[command aborted]");
 			else if (run.timedOut)
 				notes.push(
-					budgetNote
-						? `[timed out after ${formatSeconds(timeoutS)}: the time budget capped this command; do not retry with a larger timeout. Use current evidence and write the required output or answer.]`
-						: `[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or start it detached with background: true (or nohup CMD > /tmp/NAME.log 2>&1 &) and check status/log once later.]`,
+					searchTimeoutNote
+						? searchTimeoutNote
+						: networkTimeoutNote
+							? networkTimeoutNote
+							: budgetNote
+								? `[timed out after ${formatSeconds(timeoutS)}: the time budget capped this command; do not retry with a larger timeout. Use current evidence and write the required output or answer.]`
+								: `[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or start it detached with background: true (or nohup CMD > /tmp/NAME.log 2>&1 &) and check status/log once later.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
 			const resource = resourceHint(run);
 			if (resource) notes.push(resource);
-			const structuredOutput = resource ? (rawOutput.trim() === "" ? resource : rawOutput.replace(/\n+$/, "") + "\n" + resource) : rawOutput;
+			let structuredOutput = resource ? (rawOutput.trim() === "" ? resource : rawOutput.replace(/\n+$/, "") + "\n" + resource) : rawOutput;
+			const timeoutNote = searchTimeoutNote || networkTimeoutNote;
+			if (timeoutNote) structuredOutput = (structuredOutput.trim() === "" ? "" : structuredOutput.replace(/\n+$/, "") + "\n") + timeoutNote;
 			if (budgetNote && !run.timedOut) notes.push(budgetNote);
 			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
 			const body = output.trim() === "" ? "(no output)" : output.replace(/\n+$/, "");
@@ -850,6 +916,121 @@ function writeTool(cwd: string) {
 	};
 }
 
+const SEARCH_DEFAULT_EXCLUDES = ["!node_modules/**", "!.git/**", "!build/**", "!jobs/**"];
+
+let rgChecked = false;
+let rgFound = false;
+function hasRipgrep(): boolean {
+	if (!rgChecked) {
+		rgChecked = true;
+		try {
+			rgFound = spawnSync("rg", ["--version"], { encoding: "utf8", timeout: 2000 }).status === 0;
+		} catch {
+			rgFound = false;
+		}
+	}
+	return rgFound;
+}
+
+function globToRegExp(glob: string): RegExp {
+	const escaped = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\u0000/g, ".*");
+	return new RegExp("^" + escaped + "$");
+}
+
+function nodeSearch(root: string, pattern: string, opts: { ignoreCase?: boolean; literal?: boolean; filesOnly?: boolean; glob?: string; max: number }): string[] {
+	const re = new RegExp(opts.literal ? pattern.replace(/[.*+${}()|[\]\\]/g, "\\$&") : pattern, opts.ignoreCase ? "i" : "");
+	const globRe = opts.glob ? globToRegExp(opts.glob) : undefined;
+	const skip = new Set(["node_modules", ".git", "build", "jobs"]);
+	const out: string[] = [];
+	const walk = (dir: string) => {
+		if (out.length >= opts.max) return;
+		let entries;
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of entries) {
+			if (out.length >= opts.max) return;
+			if (e.name.startsWith(".")) continue;
+			const full = join(dir, e.name);
+			if (e.isDirectory()) {
+				if (!skip.has(e.name)) walk(full);
+			} else if (e.isFile()) {
+				if (globRe && !globRe.test(e.name)) continue;
+				let text: string;
+				try {
+					text = readFileSync(full, "utf8");
+				} catch {
+					continue;
+				}
+				if (!re.test(text)) continue;
+				if (opts.filesOnly) {
+					out.push(full);
+					continue;
+				}
+				const lines = text.split("\n");
+				for (let i = 0; i < lines.length && out.length < opts.max; i++) if (re.test(lines[i])) out.push(`${full}:${i + 1}:${lines[i].slice(0, 400)}`);
+			}
+		}
+	};
+	walk(root);
+	return out;
+}
+
+function searchTool(cwd: string) {
+	return {
+		name: "search",
+		label: "search",
+		description:
+			"Search file contents quickly. Uses ripgrep when available (falls back to a plain Node walk), respects .gitignore, skips hidden files and node_modules/.git/build/jobs by default. Use this instead of recursive grep/find when searching across files.",
+		promptSnippet: "search: fast content search across files (ripgrep-backed)",
+		promptGuidelines: [
+			"Use tools.search for content search across files instead of grep -r or find: it is ripgrep-backed (fast), respects .gitignore and skips node_modules/.git/build/jobs by default. It returns path:line:text lines (or just paths with filesOnly).",
+		],
+		parameters: Type.Object({
+			pattern: Type.String({ description: "Text or regular expression to search for" }),
+			path: Type.Optional(Type.String({ description: "File or directory to search (default: working directory)" })),
+			glob: Type.Optional(Type.String({ description: "Only search files matching this glob, e.g. *.go" })),
+			ignoreCase: Type.Optional(Type.Boolean({ description: "Case-insensitive search" })),
+			literal: Type.Optional(Type.Boolean({ description: "Treat pattern as a literal string, not a regex" })),
+			filesOnly: Type.Optional(Type.Boolean({ description: "Return only matching file paths" })),
+			maxResults: Type.Optional(Type.Number({ description: "Maximum result lines to return (default 100)" })),
+		}),
+		async execute(_id: string, params: any, abort?: AbortSignal) {
+			const pattern = String(params?.pattern ?? "");
+			if (!pattern) return { content: [{ type: "text" as const, text: "search: pattern is required" }], isError: true };
+			const root = resolve(cwd, String(params?.path ?? "."));
+			if (!existsSync(root)) return { content: [{ type: "text" as const, text: `search: path does not exist: ${root}` }], isError: true };
+			const max = Math.max(1, Math.min(Number(params?.maxResults) || 100, 1000));
+			let lines: string[] = [];
+			if (hasRipgrep()) {
+				const args = ["--line-number", "--no-heading", "--color", "never", "--with-filename"];
+				if (params?.ignoreCase) args.push("-i");
+				if (params?.literal) args.push("-F");
+				if (params?.filesOnly) args.push("-l");
+				for (const g of SEARCH_DEFAULT_EXCLUDES) args.push("--glob", g);
+				if (params?.glob) args.push("--glob", String(params.glob));
+				args.push("--", pattern, root);
+				const r = spawnSync("rg", args, { encoding: "utf8", timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
+				if (r.error && (r.error as any).code === "ETIMEDOUT") {
+					return { content: [{ type: "text" as const, text: `[search timeout] ripgrep did not finish within 20s searching ${root}. Narrow the path, add glob/exclusions, or ask the user before a long search.` }], isError: false };
+				}
+				lines = (r.stdout || "").split("\n").filter(Boolean);
+				if (r.status === 2 && lines.length === 0) {
+					return { content: [{ type: "text" as const, text: "search failed: " + (r.stderr || "").trim().slice(0, 400) }], isError: true };
+				}
+			} else {
+				lines = nodeSearch(root, pattern, { ignoreCase: !!params?.ignoreCase, literal: !!params?.literal, filesOnly: !!params?.filesOnly, glob: params?.glob, max });
+			}
+			const truncated = lines.length > max;
+			const shown = lines.slice(0, max).join("\n");
+			const text = lines.length === 0 ? "no matches" : shown + (truncated ? `\n[truncated: showing first ${max} of ${lines.length} matches]` : "");
+			return { content: [{ type: "text" as const, text }], details: { count: lines.length, truncated } };
+		},
+	};
+}
+
 export default function sweetTools(pi: ExtensionAPI) {
 	if (typeof pi?.registerTool !== "function") return;
 	const cwd = process.cwd();
@@ -857,6 +1038,7 @@ export default function sweetTools(pi: ExtensionAPI) {
 	pi.registerTool(readTool(cwd) as any);
 	pi.registerTool(editTool(cwd) as any);
 	pi.registerTool(writeTool(cwd) as any);
+	pi.registerTool(searchTool(cwd) as any);
 	if (typeof pi?.on === "function") {
 		try {
 			pi.on("before_agent_start", () => {
