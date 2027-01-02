@@ -628,3 +628,19 @@
 - **模拟预估**（12-29 日志 57 个含图会话，按请求级 usage 模拟「最旧新降级图之后的全部 token 重新计费」）：当前滑窗每图降级累计失效 332 万 token / 233 次；改成轮边界批量后 149 万 / 41 次（`SWEET_IMAGE_MAX_FULL` 不设限时轮内最多累积 39 张全图）；高水位 10 时 181 万 / 55 次、轮内最多 10 张全图。
 - **观察内容**：上线后同口径（`~/.local/share/sweet/logs` 最新 summary + trace 请求级 `input_tokens/cache_read/cache_write`）统计：带新图请求的前缀丢失 token 均值与占比、整体缓存命中率（12-29 基线 97.95%，发新图后平均丢 1.66 万 token）、带图会话平均上下文大小与首字延迟。
 - **护栏指标**：模型对旧截图的回看是否仍能看清（缩略图 512px 文字是否可辨，必要时调 `SWEET_IMAGE_THUMB_SIDE`）；一轮内截图很多时会话上下文是否明显变大（可调低 `SWEET_IMAGE_MAX_FULL`）；`sips`/`magick` 都不可用时是否回退文本占位；缩略图缓存目录是否无限增长（目前按内容哈希累积在 tmp）。
+
+### OBS-034 · Candy：kiwi 子进程中断留痕（KiwiTrace）+ 取消 30 分钟硬超时
+
+- **状态**：待观察（未提交、未发布）
+- **登记日期**：2027-01-02
+- **背景**：2027-01-02 11:22:33 一次 Candy 会话在 turn 71 发出模型请求后无声中断，kiwi 进程（pid 23120）消失、网关记录 499「the agent canceled the request」。排查发现根因：`KiwiClient.sendStreaming` 默认 `timeout: 1800`，`session.send` 整轮对话跑满 30 分钟即被 `p.terminate()` 杀掉，随后只回一条合成的 `{"type":"cancelled"}`，`AppStore` 当作用户主动停止静默 return；kiwi 的 stderr 被丢到 `/dev/null`，全链路没有任何留痕，事后无法追溯。
+- **改动位置**：
+  - `Candy/Sources/CandyKit/KiwiTrace.swift`（新增）：常驻 append-only JSONL trace，每条事件一次 append+close 落盘（不做用户态缓冲），默认写到 `$CANDY_HOME/logs`（真实环境 `~/Library/Application Support/Candy/logs/kiwi-trace-YYYY-MM-DD.jsonl`），可用 `CANDY_TRACE_DIR` 覆盖，测试进程默认落临时目录。
+  - `Candy/Sources/CandyKit/KiwiClient.swift`：接入 trace 事件 `spawn` / `spawn_failed` / `request_begin` / `request_end` / `request_timeout` / `request_no_process` / `request_write_failed` / `cancel_requested` / `terminate(reason, sigkill)` / `eof(pending_id, last_event, stderr_tail)` / `kiwi_stderr`；stderr 由 `/dev/null` 改为管道捕获并落盘；超时不再置 `cancelFlag`，改为发出显式 `{"type":"timeout",...}` 事件并记录 `since_last_event_s`；`timeout <= 0` 表示无截止时间。
+  - `Candy/Sources/CandyKit/AppStore.swift`：`session.send` 传 `timeout: 0`（整轮运行不再被墙钟杀掉），`load` 保留 1800s；`timeout` 事件在 UI 显示「运行被中断」错误而不是静默 stopped；`runSession` 在 EOF/异常结束时补 `run_interrupted` trace。
+  - `Candy/Sources/CandyKit/TextUtil.swift`：`等待超过`/`连接中断` 的错误标题与提示（提示里给出 trace 文件位置）。
+  - `Candy/Tests/CandyKitTests/KiwiInterruptTraceTests.swift`（新增）：超时留痕且不报成取消、长 send 不被截止时间杀、意外退出留痕+stderr+UI 错误、用户取消仍为 cancelled 但留痕；`testRealKiwiLongSendEndToEnd` 用真实 kiwi + 慢 mock 网关端到端验证（需 `KIWI_E2E_BIN`/`KIWI_E2E_BASE`，否则 skip）。
+- **改动前基线**：中断当天 `~/.local/share/kiwi/logs` 的 agent trace 停在 `request_begin` 无 `request`/`turn_end`，serve trace 无 `serve_end`，系统日志无崩溃/内存记录，Candy 侧无任何日志——中断原因不可追溯。
+- **观察内容**：上线后统计 `~/Library/Application Support/Candy/logs/kiwi-trace-*.jsonl` 中 `terminate` 的 `reason` 分布（timeout / user_cancel / process_gone / shutdown）、`eof` 次数（区分空闲退出 `pending_id=-1` 与运行中退出）、`run_interrupted` 次数；对比同一批会话的失败率。
+- **护栏指标**：trace 目录增长量（按天估算 MB/日，接受为留痕牺牲存储）；`session.send` 长跑（>30 分钟）不再被中断；用户点停止仍立即生效且状态为 stopped；trace 写入不得阻塞请求线程。
+
